@@ -103,12 +103,13 @@ Commits in a PR follow that order (tests commit, then implementation commit) whe
 
 ## 4. Plan
 
-The template's notes API, notes spec and their tests stay until the cards API replaces them (PR 2).
+The template's notes API, notes spec and their tests stay until the app (PR 4) and the connector (PR 7) use cards;
+the PR that removes their last user removes them.
 
 | # | PR | Status |
 | --- | --- | --- |
-| 1 | `docs`: specs for cards (`CARD-*`), views (`VIEW-*`), projects (`PRJ-*`) and capture (`CAP-*`); this plan | Open |
-| 2 | Cards: migration, API, audit (replaces the template's notes) | After 1 |
+| 1 | `docs`: specs for cards (`CARD-*`), views (`VIEW-*`), projects (`PRJ-*`) and capture (`CAP-*`); this plan | Done (2026-12-07, #1) |
+| 2 | Cards API: spec (`CAPI-*`), migration, API, audit | Open |
 | 3 | Projects: migration and API | After 2 |
 | 4 | PWA: tabs, cards and editor (`VIEW-*`, `CARD-*` UI) | After 2 |
 | 5 | PWA: Proyectos tab, project page, counters, star (`PRJ-*` UI) | After 3–4 |

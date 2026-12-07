@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import type { JWTVerifyGetKey } from "jose";
 import { requireAccess, type AccessBindings, type AccessIdentity } from "./core/access";
+import { createCard, listCards, updateCard, type CardResult } from "./cards";
 import { handleMcp } from "./mcp";
 import { createNote, listNotes, updateNote, type Note, type Result } from "./notes";
 
@@ -58,7 +59,34 @@ export function createApp(deps: AppDeps) {
     }
   };
 
+  const replyCard = (c: { json: (body: unknown, status?: number) => Response }, result: CardResult) => {
+    if (result.ok) return c.json(result.value, result.created ? 201 : 200);
+    switch (result.error) {
+      case "invalid":
+        return c.json({ error: result.message }, 400);
+      case "not_found":
+        return c.json({ error: "Not found" }, 404);
+      case "conflict":
+        return c.json({ error: "Changed since you read it", current: result.current }, 409);
+    }
+  };
+
   app.get("/api/me", (c) => c.json({ email: c.var.identity.email }));
+
+  // Cards (docs/specs/cards-api.md). No delete route: discarding is a state (CAPI-14).
+  app.get("/api/cards", async (c) => c.json(await listCards(c.env.DB)));
+
+  app.post("/api/cards", async (c) => {
+    const body = await readJson(c.req.raw);
+    if (!body) return c.json({ error: "Body must be a JSON object" }, 400);
+    return replyCard(c, await createCard(c.env.DB, body, "pwa"));
+  });
+
+  app.patch("/api/cards/:id", async (c) => {
+    const body = await readJson(c.req.raw);
+    if (!body) return c.json({ error: "Body must be a JSON object" }, 400);
+    return replyCard(c, await updateCard(c.env.DB, c.req.param("id"), body, "pwa"));
+  });
 
   app.get("/api/notes", async (c) => c.json(await listNotes(c.env.DB)));
 
