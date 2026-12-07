@@ -19,7 +19,7 @@ browser / Android PWA ──▶ Cloudflare Access (only Joaquin) ──▶ Worke
 | --- | --- |
 | `src/core/` | **Template code**, copied as-is into every system: Access JWT verification, audit log |
 | `src/notes.ts` | Data access for this system (shared by the API and the MCP tools) |
-| `src/mcp.ts` | MCP connector: stateless `POST /mcp`, tools `ping_list_notes` and `ping_add_note` (ADR-0013) |
+| `src/mcp.ts` | MCP connector: stateless `POST /mcp`, tools for cards and projects (`docs/specs/mcp.md`, ADR-0013) |
 | `src/app.ts` | Hono app: `/api/*` and `/mcp` routes, `no-store`, Access middleware, static fallback |
 | `src/index.ts` | Worker entry |
 | `web/` | PWA: `index.html`, `app.js`, `styles.css`, `manifest.webmanifest`, `sw.js`, `icons/` |

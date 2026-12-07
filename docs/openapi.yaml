@@ -13,6 +13,8 @@ info:
     - Any method or path not listed here answers `404 Error`. In particular there is no `DELETE` (ADR-0006).
     - Writes carry the `version` they read and are refused with `409` when it is stale (ADR-0005).
     - Every test call to `/api` is validated against this file (`test/helpers.ts`), so it cannot drift from the code.
+    - The MCP connector at `POST /mcp` (JSON-RPC, not REST) is not described here: its tools are in
+      `docs/specs/mcp.md` (ADR-0013). They call the same code as these routes, with the same rules.
 servers:
   - url: https://libreta.joakososa.dev
 
