@@ -27,7 +27,7 @@ browser / Android PWA ──▶ Cloudflare Access (only Joaquin) ──▶ Worke
 | `test/` | Vitest tests that run inside the Workers runtime with a real local D1 |
 
 ## Docs
-Working rules, ADR index and plan: [CLAUDE.md](CLAUDE.md). API contract: [docs/api.md](docs/api.md). Schema:
+Working rules, ADR index and plan: [CLAUDE.md](CLAUDE.md). API contract: [docs/openapi.yaml](docs/openapi.yaml). Schema:
 [docs/db-schema.md](docs/db-schema.md). Specs: [docs/specs/](docs/specs/).
 
 ## Development

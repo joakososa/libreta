@@ -22,7 +22,8 @@ Cross-system plan and context: Joaquin's context folder `2026 - Migraciones` (`A
 1. The behavior is agreed in the chat with Joaquin.
 2. Claude writes or updates the **spec** in `docs/specs/` (numbered requirements, e.g. `NOTE-07`: an update with a
    stale version is refused with 409). Joaquin approves.
-3. Claude writes the **tests first**, one or more per requirement, with the requirement id in the test name.
+3. Claude writes the **tests first**, one or more per requirement, with the requirement id in the test name (or,
+   for what only the API contract says, the OpenAPI `operationId`; ADR-0014).
    They must fail for the right reason.
 4. Then the code, until the tests pass. `npm run check` must pass before opening the PR.
 5. Claude records the tests in `docs/tests/<spec>.md`: for each requirement, the tests that cover it (file, test
@@ -76,10 +77,10 @@ Commits in a PR follow that order (tests commit, then implementation commit) whe
 
 | Path | What |
 | --- | --- |
-| `docs/specs/` | Behavior specs with numbered requirements; tests are derived from them |
+| `docs/specs/` | Behavior specs with numbered requirements, including the rules the server keeps; tests are derived from them |
 | `docs/tests/` | One file per spec: which tests cover each requirement and what they prove |
 | `docs/decisions/` | ADRs (see index below) |
-| `docs/api.md` | API contract |
+| `docs/openapi.yaml` | API contract (OpenAPI 3.1, ADR-0014); every test call is checked against it |
 | `docs/db-schema.md` | Database schema and its rules |
 | `README.md` | Overview, development commands, one-time setup in Cloudflare |
 
@@ -100,15 +101,17 @@ Commits in a PR follow that order (tests commit, then implementation commit) whe
 | [0011](docs/decisions/0011-browser-tests-with-playwright.md) | Accepted (2026-11-29) | PWA requirements tested with Playwright in CI against a test-only Worker that plays Access |
 | [0012](docs/decisions/0012-secret-scan-with-gitleaks.md) | Accepted (2026-11-29) | Every repo from the template scans its whole git history with a pinned gitleaks on every push |
 | [0013](docs/decisions/0013-mcp-connector-with-access-managed-oauth.md) | Accepted (2026-11-29) | MCP connector at stateless `POST /mcp`, authenticated by Access Managed OAuth on the same Access app; the Worker re-checks the same JWT |
+| [0014](docs/decisions/0014-api-contract-in-openapi.md) | Proposed | The API contract is `docs/openapi.yaml`, checked on every test call; behaviour rules a schema cannot say are requirements in the feature specs; no separate API spec |
 
 ## 4. Plan
 
-The template's notes API, notes spec and their tests stay until the cards API replaces them (PR 2).
+The template's notes API, notes spec and their tests stay until the app (PR 4) and the connector (PR 7) use cards;
+the PR that removes their last user removes them.
 
 | # | PR | Status |
 | --- | --- | --- |
-| 1 | `docs`: specs for cards (`CARD-*`), views (`VIEW-*`), projects (`PRJ-*`) and capture (`CAP-*`); this plan | Open |
-| 2 | Cards: migration, API, audit (replaces the template's notes) | After 1 |
+| 1 | `docs`: specs for cards (`CARD-*`), views (`VIEW-*`), projects (`PRJ-*`) and capture (`CAP-*`); this plan | Done (2026-12-07, #1) |
+| 2 | Cards API: OpenAPI contract (ADR-0014), server rules `CARD-25` to `CARD-32`, migration, API, audit | Open |
 | 3 | Projects: migration and API | After 2 |
 | 4 | PWA: tabs, cards and editor (`VIEW-*`, `CARD-*` UI) | After 2 |
 | 5 | PWA: Proyectos tab, project page, counters, star (`PRJ-*` UI) | After 3–4 |
