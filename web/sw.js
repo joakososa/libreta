@@ -2,7 +2,7 @@
 // Never caches /api (private data, and Access must see every API request).
 // Bump VERSION whenever a shell file changes.
 
-const VERSION = "ping-shell-v1";
+const VERSION = "libreta-shell-v1";
 // "/" and not "/index.html": the assets server redirects /index.html to /, and a redirected response cannot be
 // used to answer a navigation (the app would not open offline).
 const SHELL = [

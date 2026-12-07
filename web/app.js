@@ -1,22 +1,72 @@
-// Ping PWA. Plain JS, no build step. Patterns here are the template for every system:
-// - data comes from /api (behind Cloudflare Access), refreshed on open and whenever the app comes back to the front;
-// - own changes show at once (optimistic) and are sent with the version they read (409 = changed elsewhere);
-// - new notes created offline wait in a local queue and are sent when the connection returns;
-// - an expired Access session is detected and the user is sent through the login again.
+// Libreta PWA. Plain JS, no build step (ADR-0003). Specs: docs/specs/cards.md (CARD-*), docs/specs/views.md
+// (VIEW-*), docs/specs/capture.md (CAP-*).
+// - Cards come from /api/cards (behind Cloudflare Access), refreshed on open and whenever the app comes back to
+//   the front (ADR-0009). Not live.
+// - Own changes show at once and are sent with the version they read; a 409 means "changed elsewhere" (ADR-0005).
+// - New cards written offline wait in a local queue and are sent when the connection returns (ADR-0007).
 // Identifiers are in English; text shown to the user is in Spanish (ADR-0010).
 
 const $ = (selector) => document.querySelector(selector);
-const list = $("#list");
-const noteTemplate = $("#note-template");
-const form = $("#new-note");
-const input = $("#new-note-text");
+const esc = (s) =>
+  String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
-const CACHE_KEY = "ping.notes";
-const PENDING_KEY = "ping.pending";
+const CACHE_KEY = "libreta.cards";
+const PENDING_KEY = "libreta.pending";
+const TAB_KEY = "libreta.tab";
+const TZ = "America/Argentina/Buenos_Aires"; // CARD-11: dates follow Argentina time
+const ARCHIVE_SHOWN = 40; // VIEW-12
+const STATE_LABEL = {
+  inbox: "Inbox",
+  week: "Esta semana",
+  backlog: "Pila",
+  reference: "Referencia",
+  done: "Hecho",
+  discarded: "Descartado",
+};
+const MOVED_TO = { week: "Esta semana", backlog: "la Pila", reference: "Referencias", inbox: "el Inbox" };
+const ADD_TO = { inbox: "el Inbox", hoy: "Hoy", semana: "Esta semana", pila: "la Pila", referencias: "Referencias" };
+const TABS = ["inbox", "hoy", "semana", "pila", "referencias", "archivo"];
 
-let notes = [];
-let editingId = null;
+let cards = [];
+let tab = "inbox";
+let query = "";
+let editing = null; // id of the card open in the full editor
+let inline = null; // { id, field } being edited in place
+let drag = null;
+let dirty = false; // a refresh arrived while editing or dragging (VIEW-15)
 let loading = false;
+const chains = {}; // writes to the same card go one after the other, each with the latest version
+
+// ---------- dates (Argentina time) ----------
+
+const isoFormat = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" });
+const isoDay = (date) => isoFormat.format(date); // YYYY-MM-DD in Argentina
+const todayISO = () => isoDay(new Date());
+const toUTC = (iso) => {
+  const [y, m, d] = iso.split("-").map(Number);
+  return Date.UTC(y, m - 1, d);
+};
+const addDays = (iso, n) => new Date(toUTC(iso) + n * 86400000).toISOString().slice(0, 10);
+const daysBetween = (fromIso, toIso) => Math.round((toUTC(toIso) - toUTC(fromIso)) / 86400000);
+const DAY_NAMES = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"];
+const weekday = (iso) => new Date(toUTC(iso)).getUTCDay();
+const shortDate = new Intl.DateTimeFormat("es-AR", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" });
+const fmtShort = (iso) => shortDate.format(new Date(toUTC(iso))).replace(/\./g, "").replace(/,/g, "");
+
+/** The next 7 days, today included, labelled as the day selector shows them (CARD-11). */
+function rolling() {
+  const today = todayISO();
+  return Array.from({ length: 7 }, (_, k) => {
+    const iso = addDays(today, k);
+    const name = `${DAY_NAMES[weekday(iso)]} ${Number(iso.slice(8))}`;
+    return { iso, label: name + (k === 0 ? " · hoy" : k === 1 ? " · mañana" : "") };
+  });
+}
+
+function dayLabel(iso) {
+  const r = rolling().find((x) => x.iso === iso);
+  return r ? r.label : `${DAY_NAMES[weekday(iso)]} ${Number(iso.slice(8))}`;
+}
 
 // ---------- local storage (best effort: it can be unavailable or cleared) ----------
 
@@ -39,6 +89,7 @@ function writeLocal(key, value) {
 
 const pending = () => readLocal(PENDING_KEY, []);
 const savePending = (value) => writeLocal(PENDING_KEY, value);
+const saveCache = () => writeLocal(CACHE_KEY, cards);
 
 // ---------- API ----------
 
@@ -59,11 +110,11 @@ async function api(method, path, body) {
     throw new Offline();
   }
   if (res.type === "opaqueredirect" || res.status === 401 || res.status === 403) throw new SessionExpired();
-  const data = res.status === 204 ? null : await res.json().catch(() => null);
+  const data = await res.json().catch(() => null);
   return { status: res.status, data };
 }
 
-// ---------- notices ----------
+// ---------- notices and toasts ----------
 
 function showNotice(text, action) {
   $("#notice-text").textContent = text;
@@ -89,122 +140,493 @@ function handleError(error) {
   }
 }
 
+function toast(message, action) {
+  const t = $("#toast");
+  t.innerHTML = `<span>${esc(message)}</span>`;
+  if (action) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = action.label;
+    b.addEventListener("click", () => {
+      t.hidden = true;
+      action.run();
+    });
+    t.appendChild(b);
+  }
+  t.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => (t.hidden = true), action ? 6000 : 2600);
+}
+
+// ---------- reading cards ----------
+
+const find = (id) => cards.find((c) => c.id === id);
+const hasPos = (c) => typeof c.position === "number";
+/** Manual order first (CARD-21); cards without a place go after, in the section's own order. */
+const byPosition = (fallback) => (a, b) =>
+  (hasPos(a) ? 0 : 1) - (hasPos(b) ? 0 : 1) || (hasPos(a) && hasPos(b) ? a.position - b.position : 0) || fallback(a, b);
+const oldest = (a, b) => String(a.stateSince).localeCompare(String(b.stateSince)) || String(a.createdAt).localeCompare(String(b.createdAt));
+const newest = (a, b) => oldest(b, a);
+const byDue = (a, b) => String(a.dueDate).localeCompare(String(b.dueDate)) || oldest(a, b);
+const byTime = (a, b) => String(a.time).localeCompare(String(b.time)) || oldest(a, b);
+
+const isOverdue = (c) => c.state === "week" && c.day && c.day < todayISO();
+const isToday = (c) => c.state === "week" && c.day === todayISO();
+const inHoy = (c) => isOverdue(c) || isToday(c);
+const active = (c) => c.state === "inbox" || c.state === "week" || c.state === "backlog";
+/** CARD-24: due within 7 days (or overdue) and still without a day. */
+const needsDay = (c) => active(c) && c.dueDate && !c.day && daysBetween(todayISO(), c.dueDate) <= 7;
+
+const siteName = (url) => {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return url;
+  }
+};
+const fold = (s) => String(s ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+
 // ---------- rendering ----------
 
-const dateFormat = new Intl.DateTimeFormat("es-AR", { dateStyle: "short", timeStyle: "short" });
+const ICON = {
+  up: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10l4-4 4 4"/></svg>`,
+  down: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>`,
+  grip: `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="6" cy="3.5" r="1.3"/><circle cx="10" cy="3.5" r="1.3"/><circle cx="6" cy="8" r="1.3"/><circle cx="10" cy="8" r="1.3"/><circle cx="6" cy="12.5" r="1.3"/><circle cx="10" cy="12.5" r="1.3"/></svg>`,
+};
+
+function daySelect(card, placeholder) {
+  const none = card.state === "week" ? "Sin día" : placeholder;
+  return `<select data-act="day" data-id="${esc(card.id)}" aria-label="Día">
+    <option value="">${esc(none)}</option>
+    ${rolling()
+      .map((r) => `<option value="${r.iso}" ${card.day === r.iso ? "selected" : ""}>${esc(r.label)}</option>`)
+      .join("")}
+  </select>`;
+}
+
+function dueChip(card) {
+  if (!card.dueDate || card.state === "done" || card.state === "discarded") return "";
+  const left = daysBetween(todayISO(), card.dueDate);
+  const text =
+    left < 0
+      ? `venció hace ${-left} d`
+      : left === 0
+        ? "vence hoy"
+        : left === 1
+          ? "vence mañana"
+          : `vence ${fmtShort(card.dueDate)} · ${left} d`;
+  return `<span class="chip${left <= 3 ? " due" : ""}" data-chip="due">${esc(text)}</span>`;
+}
+
+/** CARD-12: whole days in the current state, in Argentina time. */
+function stageChip(card) {
+  if (!active(card) || !card.stateSince) return "";
+  const days = Math.max(0, daysBetween(isoDay(new Date(card.stateSince)), todayISO()));
+  return `<span class="chip stage" data-chip="stage" title="Días en ${esc(STATE_LABEL[card.state])}">${days === 0 ? "hoy" : `${days} d`}</span>`;
+}
+
+function linksBlock(card) {
+  const links = card.links ?? [];
+  if (links.length === 0) return "";
+  const a = (l) => `<a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.title || siteName(l.url))}</a>`;
+  if (links.length === 1) return `<div class="links">${a(links[0])}</div>`;
+  return `<details class="links"><summary>${links.length} links</summary><ul>${links.map((l) => `<li>${a(l)}</li>`).join("")}</ul></details>`;
+}
+
+/** CARD-20: the prompt that "Trabajar con Claude" opens and copies. */
+function claudePrompt(card) {
+  const links = (card.links ?? []).slice(0, 12).map((l) => `${l.title ? l.title + " " : ""}${l.url}`).join("\n");
+  return (
+    `Quiero trabajar en esta tarjeta de mi Libreta (conector "Libreta", id ${card.id}).\n\n` +
+    `Tarjeta: ${card.text}\n` +
+    (card.note ? `Contexto: ${card.note}\n` : "") +
+    (card.dueDate ? `Fecha límite: ${card.dueDate}\n` : "") +
+    (links ? `\nLinks:\n${links}\n` : "") +
+    `\nAyudame a avanzar con esto. Si cambiamos el alcance o la terminamos, actualizá la tarjeta con el conector de la Libreta.`
+  );
+}
+
+function editorHtml(card) {
+  const id = esc(card.id);
+  const states = ["inbox", "week", "backlog", "reference", "done", "discarded"];
+  return `<form class="editor" data-form="${id}">
+    <label class="full">Qué es<input name="text" value="${esc(card.text)}" maxlength="500" required></label>
+    <label class="full">Nota / para qué<textarea name="note" maxlength="5000">${esc(card.note)}</textarea></label>
+    <label>Dónde va<select name="state">${states
+      .map((s) => `<option value="${s}" ${card.state === s ? "selected" : ""}>${esc(STATE_LABEL[s])}</option>`)
+      .join("")}</select></label>
+    <label>Día<select name="day"><option value="">Sin día</option>${rolling()
+      .map((r) => `<option value="${r.iso}" ${card.day === r.iso ? "selected" : ""}>${esc(r.label)}</option>`)
+      .join("")}${card.day && !rolling().some((r) => r.iso === card.day) ? `<option value="${esc(card.day)}" selected>${esc(dayLabel(card.day))}</option>` : ""}</select></label>
+    <label>Hora<input type="time" name="time" value="${esc(card.time ?? "")}"></label>
+    <label>Fecha límite<input type="date" name="dueDate" value="${esc(card.dueDate ?? "")}"></label>
+    <div class="full editor-block"><span class="lbl">Links</span>
+      <ul class="lk-list" data-lklist>${(card.links ?? [])
+        .map(
+          (l) =>
+            `<li data-url="${esc(l.url)}" data-title="${esc(l.title)}"><span>${l.title ? esc(l.title) + " · " : ""}<a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(siteName(l.url))}</a></span><button type="button" class="ghost danger" data-act="lkdel">Quitar</button></li>`,
+        )
+        .join("")}</ul>
+      <div class="lk-add"><input name="lkUrl" type="url" placeholder="https://…" aria-label="Link nuevo"><input name="lkTitle" placeholder="Título (opcional)" aria-label="Título del link"><button type="button" data-act="lkadd">Agregar link</button></div>
+    </div>
+    <div class="actions full"><button class="primary" type="submit">Guardar</button><button type="button" class="ghost" data-act="cancel">Cancelar</button></div>
+  </form>`;
+}
+
+/**
+ * One card. `ctx` decides its buttons (CARD-04 to CARD-07); `group` makes it sortable (CARD-21);
+ * `todayList` marks Hoy's own section (time field, CARD-22).
+ */
+function cardHtml(card, { group = null, todayList = false } = {}) {
+  const id = esc(card.id);
+  if (card.pending) {
+    return `<div class="item pending" data-item="${id}"><div class="txt">${esc(card.text)}</div><div class="meta"><span class="chip">Pendiente de envío</span></div></div>`;
+  }
+  if (editing === card.id) return `<div class="item" data-item="${id}">${editorHtml(card)}</div>`;
+
+  const s = card.state;
+  const check = s === "inbox" || s === "week" || s === "backlog";
+  const checkbox = check
+    ? `<input type="checkbox" class="check" data-act="done" data-id="${id}" aria-label="Marcar como hecha">`
+    : "";
+  const text =
+    inline?.id === card.id && inline.field === "text"
+      ? `<textarea class="txt-input" data-inline="${id}" data-field="text" rows="1" maxlength="500" aria-label="Editar texto">${esc(card.text)}</textarea>`
+      : `<div class="txt" data-act="inline" data-field="text" data-id="${id}" title="Tocá para editar">${esc(card.text)}</div>`;
+  const note =
+    inline?.id === card.id && inline.field === "note"
+      ? `<textarea class="txt-input note-input" data-inline="${id}" data-field="note" rows="2" maxlength="5000" aria-label="Editar nota">${esc(card.note)}</textarea>`
+      : card.note
+        ? `<div class="note" data-act="inline" data-field="note" data-id="${id}" title="Tocá para editar">${esc(card.note)}</div>`
+        : `<div class="note note-add" data-act="inline" data-field="note" data-id="${id}">+ agregar nota</div>`;
+  const timeChip = card.time && !todayList ? `<span class="chip time" data-chip="time">${esc(card.time)}</span>` : "";
+  const meta = [stageChip(card), timeChip, dueChip(card)].join("");
+
+  let actions = "";
+  const btn = (label, act, extra = "", cls = "") =>
+    `<button type="button" class="${cls}" data-act="${act}" data-id="${id}" ${extra}>${esc(label)}</button>`;
+  if (s === "inbox") {
+    actions =
+      btn("Semana", "to", 'data-to="week"') +
+      btn("Pila", "to", 'data-to="backlog"') +
+      btn("Referencia", "to", 'data-to="reference"') +
+      btn("Descartar", "to", 'data-to="discarded"', "ghost danger");
+  } else if (s === "week") {
+    const timeInput =
+      todayList && isToday(card)
+        ? `<input type="time" class="time-in" data-act="time" data-id="${id}" value="${esc(card.time ?? "")}" aria-label="Hora para hoy" title="¿A qué hora lo hacés hoy?">`
+        : "";
+    actions = timeInput + daySelect(card, "Sin día") + btn("Volver a la Pila", "to", 'data-to="backlog"');
+  } else if (s === "backlog") {
+    actions =
+      daySelect(card, "A esta semana…") +
+      btn("Esta semana", "to", 'data-to="week"') +
+      btn("Descartar", "to", 'data-to="discarded"', "ghost danger");
+  } else if (s === "reference") {
+    actions = btn("A la Pila", "to", 'data-to="backlog"') + btn("Descartar", "to", 'data-to="discarded"', "ghost danger");
+  } else {
+    actions = btn("A la Pila", "to", 'data-to="backlog"');
+  }
+  actions += btn("Editar", "edit", "", "ghost");
+  actions += `<a class="btn-claude" href="https://claude.ai/new?q=${encodeURIComponent(claudePrompt(card))}" target="_blank" rel="noopener" data-copy="${id}">Trabajar con Claude</a>`;
+
+  const g = group && !query ? esc(group) : "";
+  const rail = g
+    ? `<div class="rail">
+        <button type="button" data-act="up" data-id="${id}" aria-label="Subir">${ICON.up}</button>
+        <button type="button" class="grip" data-grip="${id}" aria-label="Arrastrar para reordenar" title="Arrastrá para reordenar">${ICON.grip}</button>
+        <button type="button" data-act="down" data-id="${id}" aria-label="Bajar">${ICON.down}</button>
+      </div>`
+    : "";
+  const addLink = `<button type="button" class="link-add" data-act="addlink" data-id="${id}">+ link</button>`;
+  return `<div class="item${s === "done" ? " done" : ""}${g ? " sortable" : ""}${check ? " checkable" : ""}" data-item="${id}"${g ? ` data-group="${g}"` : ""}>
+    ${rail}${checkbox}${text}${note}${linksBlock(card)}${addLink}
+    ${meta.trim() ? `<div class="meta">${meta}</div>` : ""}
+    <div class="actions">${actions}</div>
+  </div>`;
+}
+
+const section = (title, list, group, opts = {}) =>
+  list.length ? `<div class="sec"><h3>${esc(title)}</h3></div>${opts.hint ? `<p class="hint">${esc(opts.hint)}</p>` : ""}${list.map((c) => cardHtml(c, { group, ...opts })).join("")}` : "";
+const empty = (title, body) => `<div class="empty"><strong>${esc(title)}</strong>${esc(body)}</div>`;
+
+/** Cards written here and not confirmed by the server yet, shown where they will land. */
+function pendingFor(state, dayIso) {
+  const known = new Set(cards.map((c) => c.id));
+  return pending()
+    .filter((p) => !known.has(p.id) && p.state === state && (dayIso === undefined || p.day === dayIso))
+    .map((p) => ({ ...p, pending: true, stateSince: p.createdAt }));
+}
+
+function renderInbox() {
+  const list = [...pendingFor("inbox"), ...cards.filter((c) => c.state === "inbox").sort(byPosition(oldest))];
+  if (!list.length) return empty("Inbox vacío.", " Lo que anotes arriba cae acá.");
+  return section("Inbox", list, "inbox");
+}
+
+function renderHoy() {
+  const over = cards.filter(isOverdue).sort(byPosition((a, b) => a.day.localeCompare(b.day) || oldest(a, b)));
+  const today = cards.filter(isToday);
+  const timed = today.filter((c) => c.time).sort(byTime);
+  const untimed = [...pendingFor("week", todayISO()), ...today.filter((c) => !c.time).sort(byPosition(oldest))];
+  if (!over.length && !timed.length && !untimed.length) {
+    return empty("Nada para hoy.", " Desde Esta semana o la Pila elegí «hoy» en el día, o anotá arriba y cae directo acá.");
+  }
+  let html = section("Atrasadas", over, "hoy:atrasadas");
+  if (timed.length || untimed.length) {
+    html += `<div class="sec"><h3>${esc(dayLabel(todayISO()).replace(" · hoy", ""))}</h3></div>`;
+    html += `<p class="hint">Lo que tiene hora va primero. Lo demás lo ordenás vos.</p>`;
+    html += timed.map((c) => cardHtml(c, { todayList: true })).join("");
+    html += untimed.map((c) => cardHtml(c, { todayList: true, group: "hoy:hoy" })).join("");
+  }
+  return html;
+}
+
+function renderSemana() {
+  const open = cards.filter((c) => c.state === "week" && !inHoy(c));
+  const hoyCount = cards.filter(inHoy).length;
+  let html = hoyCount
+    ? `<p class="hint top">Lo de hoy está en <button type="button" class="linkish" data-gotab="hoy">Hoy (${hoyCount})</button>.</p>`
+    : "";
+  const noDay = [...pendingFor("week", null), ...open.filter((c) => !c.day)];
+  if (!open.length && !noDay.length) {
+    return html + empty("Semana sin planificar.", " Pasá cosas desde la Pila o el Inbox. Asignarles día es opcional: lo que no tiene día queda en «Cuando pueda».");
+  }
+  const days = [...new Set(open.filter((c) => c.day).map((c) => c.day))].sort();
+  for (const day of days) {
+    html += section(dayLabel(day), open.filter((c) => c.day === day).sort(byPosition(oldest)), `semana:${day}`);
+  }
+  html += section("Cuando pueda", noDay.sort(byPosition(oldest)), "semana:cuando");
+  return html;
+}
+
+function renderPila() {
+  const pila = cards.filter((c) => c.state === "backlog");
+  const undated = [...pendingFor("backlog"), ...pila.filter((c) => !c.dueDate).sort(byPosition(oldest))];
+  if (!pila.length && !undated.length) {
+    return empty("La Pila está vacía.", " Acá va todo lo pendiente que no es de esta semana.");
+  }
+  return (
+    section("Con fecha límite", pila.filter((c) => c.dueDate).sort(byPosition(byDue)), "pila:fecha") +
+    section("Sin fecha", undated, "pila:sin")
+  );
+}
+
+function renderReferencias() {
+  const list = [...pendingFor("reference"), ...cards.filter((c) => c.state === "reference").sort(byPosition(newest))];
+  if (!list.length) return empty("Sin referencias.", " Lo que quieras guardar para consultar, no para hacer, va acá.");
+  return section("Referencias", list, "referencias");
+}
+
+function renderArchivo() {
+  const old = cards
+    .filter((c) => c.state === "done" || c.state === "discarded")
+    .sort(newest)
+    .slice(0, ARCHIVE_SHOWN);
+  if (!old.length) return empty("Archivo vacío.", " Lo hecho y lo descartado queda acá.");
+  return `<div class="sec"><h3>Hecho y descartado</h3></div><p class="hint">Los últimos ${ARCHIVE_SHOWN}. La búsqueda encuentra los anteriores.</p>${old.map((c) => cardHtml(c)).join("")}`;
+}
+
+function renderSearch() {
+  const q = fold(query);
+  const hay = (c) => fold([c.text, c.note, ...(c.links ?? []).flatMap((l) => [l.title, l.url])].join(" ")).includes(q);
+  const found = cards.filter(hay);
+  if (!found.length) return empty("Sin resultados.", ` No hay nada que diga «${query}».`);
+  return Object.keys(STATE_LABEL)
+    .map((s) => section(STATE_LABEL[s], found.filter((c) => c.state === s).sort(oldest), null))
+    .join("");
+}
+
+function renderSoon() {
+  const list = cards.filter(needsDay).sort(byDue);
+  const el = $("#soon");
+  if (!list.length) {
+    el.hidden = true;
+    el.innerHTML = "";
+    return;
+  }
+  el.hidden = false;
+  el.innerHTML =
+    `<h2>Vence en los próximos 7 días · ubicalo en un día</h2>` +
+    list
+      .map((c) => {
+        const left = daysBetween(todayISO(), c.dueDate);
+        const when = left < 0 ? `venció hace ${-left} d` : left === 0 ? "hoy" : left === 1 ? "mañana" : fmtShort(c.dueDate);
+        return `<div class="row" data-soon="${esc(c.id)}"><span><strong>${esc(c.text)}</strong> · ${esc(when)}</span>${daySelect(c, "¿Qué día lo hacés?")}</div>`;
+      })
+      .join("");
+}
 
 function render() {
-  const queued = pending().map((p) => ({ ...p, pending: true }));
-  const known = new Set(notes.map((n) => n.id));
-  const all = [...queued.filter((p) => !known.has(p.id)), ...notes];
-
-  list.replaceChildren(...all.map(renderNote));
-  $("#empty").hidden = all.length > 0;
-}
-
-function renderNote(note) {
-  const li = noteTemplate.content.firstElementChild.cloneNode(true);
-  li.dataset.id = note.id;
-  const text = li.querySelector(".text");
-  li.querySelector(".date").textContent = note.createdAt ? dateFormat.format(new Date(note.createdAt)) : "";
-
-  if (note.pending) {
-    li.classList.add("pending");
-    text.textContent = note.text;
-    li.querySelector(".status").textContent = "Pendiente de envío";
-    li.querySelector(".actions").remove();
-    return li;
+  if (inline || editing || drag) {
+    dirty = true; // VIEW-15: never interrupt an edit or a drag
+    return;
   }
+  draw();
+}
 
-  if (editingId === note.id) {
-    const area = document.createElement("textarea");
-    area.value = note.text;
-    area.maxLength = 2000;
-    area.rows = 3;
-    area.setAttribute("aria-label", "Editar nota");
-    text.replaceWith(area);
-    li.querySelector(".actions").replaceChildren(
-      button("Guardar", () => saveEdit(note, area.value)),
-      button("Cancelar", () => {
-        editingId = null;
-        render();
-      }),
-    );
-    queueMicrotask(() => area.focus());
-    return li;
+function draw() {
+  if (drag) {
+    dirty = true; // redrawing now would drop the card being dragged; endDrag draws
+    return;
   }
-
-  text.textContent = note.text;
-  li.querySelector(".edit").onclick = () => {
-    editingId = note.id;
-    render();
-  };
-  const del = li.querySelector(".delete");
-  del.onclick = () => {
-    // Two-step delete instead of a confirm() dialog.
-    if (del.dataset.armed) return deleteNote(note);
-    del.dataset.armed = "1";
-    del.textContent = "¿Seguro?";
-    setTimeout(() => {
-      delete del.dataset.armed;
-      del.textContent = "Borrar";
-    }, 3000);
-  };
-  return li;
+  dirty = false;
+  const canAdd = tab !== "archivo";
+  const input = $("#add-input");
+  input.disabled = !canAdd;
+  $("#add-btn").disabled = !canAdd;
+  input.placeholder = canAdd ? `Anotá en ${ADD_TO[tab]}…` : "Elegí otra pestaña para anotar";
+  for (const b of document.querySelectorAll("nav.tabs button")) {
+    b.setAttribute("aria-selected", String(!query && b.dataset.tab === tab));
+  }
+  const count = (n) => (n ? String(n) : "");
+  $("#c-inbox").textContent = count(cards.filter((c) => c.state === "inbox").length + pendingFor("inbox").length);
+  $("#c-hoy").textContent = count(cards.filter(inHoy).length + pendingFor("week", todayISO()).length);
+  $("#c-semana").textContent = count(cards.filter((c) => c.state === "week" && !inHoy(c)).length + pendingFor("week", null).length);
+  $("#c-pila").textContent = count(cards.filter((c) => c.state === "backlog").length + pendingFor("backlog").length);
+  renderSoon();
+  const views = { inbox: renderInbox, hoy: renderHoy, semana: renderSemana, pila: renderPila, referencias: renderReferencias, archivo: renderArchivo };
+  $("#view").innerHTML = query ? renderSearch() : views[tab]();
+  markEnds();
 }
 
-function button(label, onclick) {
-  const b = document.createElement("button");
-  b.type = "button";
-  b.textContent = label;
-  b.onclick = onclick;
-  return b;
+const groupEls = (g) => [...document.querySelectorAll("#view .item[data-group]")].filter((el) => el.dataset.group === g);
+
+/** ▲ off on the first card, ▼ off on the last; no rail on a section with one card (CARD-21). */
+function markEnds() {
+  const seen = new Set();
+  for (const el of document.querySelectorAll("#view .item[data-group]")) {
+    const g = el.dataset.group;
+    if (seen.has(g)) continue;
+    seen.add(g);
+    const els = groupEls(g);
+    els.forEach((x, k) => {
+      if (els.length === 1) {
+        x.classList.remove("sortable");
+        x.querySelector(".rail")?.remove();
+        return;
+      }
+      x.querySelector('.rail [data-act="up"]').disabled = k === 0;
+      x.querySelector('.rail [data-act="down"]').disabled = k === els.length - 1;
+    });
+  }
 }
 
-// ---------- actions ----------
+// ---------- writing ----------
 
-async function load() {
-  if (loading) return;
-  loading = true;
-  try {
-    await sendPending();
-    const [me, fetched] = await Promise.all([api("GET", "/api/me"), api("GET", "/api/notes")]);
-    if (me.status === 200) $("#who").textContent = me.data.email;
-    if (fetched.status === 200) {
-      notes = fetched.data;
-      writeLocal(CACHE_KEY, notes);
-      clearNotice();
+/** Sends a change with the card's latest version. Shows it at once; the server's answer replaces it. */
+function write(id, patch) {
+  const run = async () => {
+    const card = find(id);
+    if (!card) return null;
+    try {
+      const { status, data } = await api("PATCH", `/api/cards/${id}`, { ...patch, version: card.version });
+      if (status === 200) {
+        replace(data);
+        clearNotice();
+        return data;
+      }
+      if (status === 409) {
+        replace(data.current);
+        toast("Esta tarjeta cambió en otro lado. Te muestro la versión actual."); // CARD-17
+      } else if (status === 404) {
+        cards = cards.filter((c) => c.id !== id);
+        toast("Esa tarjeta ya no existe.");
+      } else {
+        toast(`No se pudo guardar: ${data?.error ?? status}`);
+        await load();
+      }
+    } catch (error) {
+      handleError(error);
+      await load();
     }
-  } catch (error) {
-    handleError(error);
-  } finally {
-    loading = false;
-    if (editingId === null) render();
-  }
+    return null;
+  };
+  const optimistic = find(id);
+  if (optimistic) replace({ ...optimistic, ...patch }, false);
+  chains[id] = (chains[id] ?? Promise.resolve()).then(run, run);
+  return chains[id];
 }
+
+function replace(card, persist = true) {
+  cards = cards.map((c) => (c.id === card.id ? card : c));
+  if (persist) saveCache();
+  render();
+}
+
+const MOVE_TOAST = { week: "Movido a Esta semana", backlog: "Movido a la Pila", reference: "Movido a Referencias", discarded: "Descartado" };
+
+function moveTo(card, state) {
+  const patch = { state };
+  if (state === "week" && card.state !== "week") patch.day = null;
+  write(card.id, patch);
+  toast(MOVE_TOAST[state] ?? "Movido"); // CARD-10
+}
+
+/** CARD-08: done, with "Deshacer" that puts the card back exactly as it was. */
+function markDone(card) {
+  const before = { state: card.state, stateSince: card.stateSince, position: card.position ?? null };
+  if (card.state === "week") Object.assign(before, { day: card.day ?? null, time: card.time ?? null });
+  write(card.id, { state: "done" });
+  toast("Hecho · pasó al Archivo", {
+    label: "Deshacer",
+    run: () => {
+      write(card.id, before);
+      toast("Vuelve a donde estaba");
+    },
+  });
+}
+
+/** CARD-11: choosing a day; on an Inbox or Pila card it also moves it to this week. */
+function chooseDay(card, day) {
+  if (card.state === "week") {
+    write(card.id, { day: day || null });
+  } else {
+    if (!day) return;
+    write(card.id, { state: "week", day });
+  }
+  toast(!day ? "Sin día" : day === todayISO() ? "Anotado para hoy · está en la pestaña Hoy" : `Anotado para el ${dayLabel(day).toLowerCase()}`);
+}
+
+/** CARD-21: saves the visible order of a section, only on the cards whose place changed. */
+function saveOrder(ids) {
+  ids.forEach((id, k) => {
+    const c = find(id);
+    if (c && c.position !== k) write(id, { position: k });
+  });
+}
+
+// ---------- creating (offline-capable, CAP-06) ----------
 
 async function sendPending() {
   for (const p of pending()) {
-    const { status, data } = await api("POST", "/api/notes", { id: p.id, text: p.text });
+    const body = { id: p.id, text: p.text, state: p.state };
+    if (p.day) body.day = p.day;
+    const { status, data } = await api("POST", "/api/cards", body);
     if (status === 201 || status === 200) {
-      notes = [data, ...notes.filter((n) => n.id !== data.id)];
+      cards = [...cards.filter((c) => c.id !== data.id), data];
     } else if (status >= 400 && status < 500) {
-      showNotice(`No se pudo guardar una nota pendiente: ${data?.error ?? status}`);
+      showNotice(`No se pudo guardar algo que anotaste: ${data?.error ?? status}`);
     } else {
       return; // server problem: keep it queued
     }
     savePending(pending().filter((x) => x.id !== p.id));
-    writeLocal(CACHE_KEY, notes); // so the note shows at once on the next open (PWA-02)
+    saveCache();
   }
 }
 
-form.addEventListener("submit", async (event) => {
+$("#add-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  const input = $("#add-input");
   const text = input.value.trim();
-  if (!text) return;
+  if (!text || tab === "archivo") return; // CARD-03
   input.value = "";
-  savePending([{ id: crypto.randomUUID(), text, createdAt: new Date().toISOString() }, ...pending()]);
+  const target = { inbox: ["inbox"], hoy: ["week", todayISO()], semana: ["week", null], pila: ["backlog"], referencias: ["reference"] }[tab];
+  const [state, day = null] = target;
+  if (query) clearSearch();
+  savePending([...pending(), { id: crypto.randomUUID(), text, state, day, createdAt: new Date().toISOString() }]);
   render();
+  toast(`Anotado en ${ADD_TO[tab]}`); // CARD-01
   try {
     await sendPending();
     clearNotice();
@@ -214,50 +636,294 @@ form.addEventListener("submit", async (event) => {
   render();
 });
 
-input.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) form.requestSubmit();
-});
+// ---------- loading ----------
 
-async function saveEdit(note, newText) {
-  const text = newText.trim();
-  if (!text || text === note.text) {
-    editingId = null;
-    return render();
-  }
-  await change(note, { text, version: note.version });
-}
-
-async function deleteNote(note) {
-  await change(note, { delete: true, version: note.version });
-}
-
-async function change(note, patch) {
+async function load() {
+  if (loading) return;
+  loading = true;
   try {
-    const { status, data } = await api("PATCH", `/api/notes/${note.id}`, patch);
+    await sendPending();
+    const { status, data } = await api("GET", "/api/cards");
     if (status === 200) {
-      notes = data.deletedAt ? notes.filter((n) => n.id !== note.id) : notes.map((n) => (n.id === note.id ? data : n));
+      cards = data;
+      saveCache();
       clearNotice();
-    } else if (status === 409) {
-      notes = notes.map((n) => (n.id === note.id ? data.current : n));
-      showNotice("Esta nota cambió mientras la tenías abierta. Te muestro la versión actual.");
-    } else if (status === 404) {
-      notes = notes.filter((n) => n.id !== note.id);
-      showNotice("Esa nota ya no existe.");
-    } else {
-      showNotice(`No se pudo guardar: ${data?.error ?? status}`);
+      document.body.dataset.synced = "1";
     }
-    writeLocal(CACHE_KEY, notes);
   } catch (error) {
     handleError(error);
+  } finally {
+    loading = false;
+    render();
   }
-  editingId = null;
-  render();
 }
+
+// ---------- events ----------
+
+function setTab(t) {
+  tab = TABS.includes(t) ? t : "inbox";
+  editing = null;
+  inline = null;
+  if (query) clearSearch(false);
+  writeLocal(TAB_KEY, tab); // VIEW-03
+  draw();
+}
+
+function clearSearch(redraw = true) {
+  query = "";
+  $("#search-input").value = "";
+  if (redraw) draw();
+}
+
+document.addEventListener("click", (event) => {
+  const copy = event.target.closest("a[data-copy]");
+  if (copy) {
+    const card = find(copy.dataset.copy);
+    if (card && navigator.clipboard) navigator.clipboard.writeText(claudePrompt(card)).catch(() => {});
+    toast("Abriendo Claude. El pedido también quedó copiado.");
+    return;
+  }
+  const go = event.target.closest("[data-gotab]");
+  if (go) return setTab(go.dataset.gotab);
+  const tabBtn = event.target.closest("nav.tabs button[data-tab]");
+  if (tabBtn) return setTab(tabBtn.dataset.tab);
+
+  const el = event.target.closest("[data-act]");
+  if (!el || el.tagName === "SELECT" || el.tagName === "INPUT") return;
+  const act = el.dataset.act;
+  const card = find(el.dataset.id);
+
+  if ((act === "up" || act === "down") && card) {
+    const item = el.closest(".item[data-group]");
+    const els = groupEls(item.dataset.group);
+    const k = els.indexOf(item);
+    const j = act === "up" ? k - 1 : k + 1;
+    if (k < 0 || j < 0 || j >= els.length) return;
+    const ids = els.map((x) => x.dataset.item);
+    [ids[k], ids[j]] = [ids[j], ids[k]];
+    saveOrder(ids);
+    draw();
+    const again = document.querySelector(`.item[data-item="${CSS.escape(card.id)}"] .rail [data-act="${act}"]`);
+    if (again && !again.disabled) again.focus();
+    else document.querySelector(`.item[data-item="${CSS.escape(card.id)}"] .grip`)?.focus();
+  } else if (act === "to" && card) {
+    moveTo(card, el.dataset.to);
+  } else if (act === "inline" && card) {
+    if (event.target.closest("a")) return;
+    editing = null;
+    inline = { id: card.id, field: el.dataset.field };
+    draw();
+    const ta = document.querySelector(`textarea[data-inline="${CSS.escape(card.id)}"]`);
+    if (ta) {
+      autosize(ta);
+      ta.focus();
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+    }
+  } else if (act === "edit" && card) {
+    inline = null;
+    editing = card.id;
+    draw();
+    document.querySelector(`form[data-form="${CSS.escape(card.id)}"] input[name="text"]`)?.focus();
+  } else if (act === "addlink" && card) {
+    inline = null;
+    editing = card.id;
+    draw();
+    const f = document.querySelector(`form[data-form="${CSS.escape(card.id)}"] input[name="lkUrl"]`);
+    if (f) {
+      f.scrollIntoView({ block: "center" });
+      f.focus();
+    }
+  } else if (act === "lkdel") {
+    el.closest("li")?.remove();
+  } else if (act === "lkadd") {
+    const form = el.closest("form");
+    const url = form.elements.lkUrl.value.trim();
+    const title = form.elements.lkTitle.value.trim();
+    if (!/^https?:\/\//i.test(url)) return toast("Pegá un link que empiece con http:// o https://");
+    const li = document.createElement("li");
+    li.dataset.url = url;
+    li.dataset.title = title;
+    li.innerHTML = `<span>${title ? esc(title) + " · " : ""}<a href="${esc(url)}" target="_blank" rel="noopener">${esc(siteName(url))}</a></span><button type="button" class="ghost danger" data-act="lkdel">Quitar</button>`;
+    form.querySelector("[data-lklist]").appendChild(li);
+    form.elements.lkUrl.value = "";
+    form.elements.lkTitle.value = "";
+    form.elements.lkUrl.focus();
+  } else if (act === "cancel") {
+    editing = null;
+    draw();
+  }
+});
+
+document.addEventListener("change", (event) => {
+  const el = event.target;
+  const card = find(el.dataset?.id);
+  if (!card) return;
+  if (el.dataset.act === "done" && el.checked) markDone(card);
+  else if (el.dataset.act === "day") chooseDay(card, el.value);
+  else if (el.dataset.act === "time") {
+    write(card.id, { time: el.value || null });
+    toast(el.value ? `A las ${el.value}` : "Sin hora");
+  }
+});
+
+/** CARD-16: the full editor sends only what changed. */
+document.addEventListener("submit", (event) => {
+  const form = event.target.closest("form[data-form]");
+  if (!form) return;
+  event.preventDefault();
+  const card = find(form.dataset.form);
+  if (!card) return;
+  const f = form.elements;
+  const links = [...form.querySelectorAll("[data-lklist] li")].map((li) => ({ url: li.dataset.url, title: li.dataset.title ?? "" }));
+  const pendingUrl = f.lkUrl.value.trim();
+  if (/^https?:\/\//i.test(pendingUrl)) links.push({ url: pendingUrl, title: f.lkTitle.value.trim() });
+  const next = {
+    text: f.text.value.trim(),
+    note: f.note.value.trim(),
+    state: f.state.value,
+    dueDate: f.dueDate.value || null,
+    links,
+  };
+  if (!next.text) return toast("Escribí qué es.");
+  if (next.state === "week") {
+    next.day = f.day.value || null;
+    next.time = f.time.value || null;
+  }
+  const patch = {};
+  for (const [k, v] of Object.entries(next)) {
+    if (JSON.stringify(v) !== JSON.stringify(card[k] ?? (k === "links" ? [] : k === "note" ? "" : null))) patch[k] = v;
+  }
+  if (patch.day !== undefined && patch.time === undefined && next.time) patch.time = next.time;
+  editing = null;
+  if (Object.keys(patch).length) {
+    write(card.id, patch);
+    toast("Guardado");
+  } else {
+    draw();
+  }
+});
+
+function autosize(ta) {
+  ta.style.height = "auto";
+  ta.style.height = `${ta.scrollHeight}px`;
+}
+
+/** CARD-15: Enter or leaving the field saves, Escape cancels. */
+function finishInline(ta, save) {
+  if (!inline || inline.id !== ta.dataset.inline) return;
+  const { id, field } = inline;
+  inline = null;
+  const card = find(id);
+  if (save && card) {
+    const value = field === "text" ? ta.value.replace(/\s*\n\s*/g, " ").trim() : ta.value.trim();
+    if ((field === "note" || value) && value !== (card[field] ?? "")) write(id, { [field]: value });
+  }
+  draw();
+}
+
+document.addEventListener("input", (event) => {
+  if (event.target.dataset?.inline) autosize(event.target);
+});
+document.addEventListener("keydown", (event) => {
+  const ta = event.target;
+  if (ta.dataset?.inline) {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      finishInline(ta, true);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      finishInline(ta, false);
+    }
+    return;
+  }
+  const grip = ta.closest?.(".grip");
+  if (grip && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+    event.preventDefault();
+    grip
+      .closest(".rail")
+      ?.querySelector(`[data-act="${event.key === "ArrowUp" ? "up" : "down"}"]:not(:disabled)`)
+      ?.click();
+    document.querySelector(`.item[data-item="${CSS.escape(grip.dataset.grip)}"] .grip`)?.focus();
+  }
+});
+document.addEventListener("focusout", (event) => {
+  if (event.target.dataset?.inline) finishInline(event.target, true);
+});
+
+let searchTimer;
+$("#search-input").addEventListener("input", (event) => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    query = event.target.value.trim();
+    editing = null;
+    draw();
+  }, 120);
+});
+
+// ---------- drag to reorder (CARD-21) ----------
+
+document.addEventListener("pointerdown", (event) => {
+  const grip = event.target.closest(".grip");
+  if (!grip || event.button > 0) return;
+  const item = grip.closest(".item[data-group]");
+  if (!item) return;
+  event.preventDefault();
+  const rect = item.getBoundingClientRect();
+  const placeholder = document.createElement("div");
+  placeholder.className = "drop-ph";
+  placeholder.style.height = `${rect.height}px`;
+  item.before(placeholder);
+  const group = item.dataset.group;
+  const before = groupEls(group).map((x) => x.dataset.item);
+  Object.assign(item.style, { position: "fixed", left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, margin: "0" });
+  item.classList.add("lifting");
+  document.body.classList.add("is-dragging");
+  drag = { item, placeholder, group, before, offset: event.clientY - rect.top, pointer: event.pointerId };
+  grip.setPointerCapture?.(event.pointerId);
+});
+
+document.addEventListener("pointermove", (event) => {
+  if (!drag || event.pointerId !== drag.pointer) return;
+  event.preventDefault();
+  drag.item.style.top = `${event.clientY - drag.offset}px`;
+  const others = groupEls(drag.group).filter((x) => x !== drag.item);
+  const target = others.find((x) => {
+    const r = x.getBoundingClientRect();
+    return event.clientY < r.top + r.height / 2;
+  });
+  if (target) {
+    if (target.previousElementSibling !== drag.placeholder) target.before(drag.placeholder);
+  } else if (others.length) {
+    others[others.length - 1].after(drag.placeholder);
+  }
+  const edge = 70;
+  if (event.clientY < edge) window.scrollBy(0, -12);
+  else if (event.clientY > window.innerHeight - edge) window.scrollBy(0, 12);
+});
+
+function endDrag(cancel) {
+  if (!drag) return;
+  const { item, placeholder, group, before } = drag;
+  placeholder.replaceWith(item);
+  item.removeAttribute("style");
+  item.classList.remove("lifting");
+  document.body.classList.remove("is-dragging");
+  drag = null;
+  dirty = false;
+  const after = groupEls(group).map((x) => x.dataset.item);
+  if (!cancel && after.join() !== before.join()) saveOrder(after);
+  draw();
+}
+
+document.addEventListener("pointerup", (event) => drag && event.pointerId === drag.pointer && endDrag(false));
+document.addEventListener("pointercancel", () => endDrag(true));
 
 // ---------- startup ----------
 
-notes = readLocal(CACHE_KEY, []);
-render();
+$("#today").textContent = new Intl.DateTimeFormat("es-AR", { timeZone: TZ, weekday: "long", day: "numeric", month: "long" }).format(new Date());
+tab = TABS.includes(readLocal(TAB_KEY, "inbox")) ? readLocal(TAB_KEY, "inbox") : "inbox";
+cards = readLocal(CACHE_KEY, []);
+draw();
 load();
 
 document.addEventListener("visibilitychange", () => {
