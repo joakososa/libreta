@@ -1,10 +1,12 @@
-# CLAUDE.md — ping
+# CLAUDE.md — libreta
 
-Stage-1 proof system and **template repo** for Joaquin's personal systems (Libreta, Mesa, Finanzas…): a
-Cloudflare Worker with a D1 database, a private API behind Cloudflare Access, an installable PWA, an audit log,
-and an MCP connector for Claude. Throwaway data only.
+Joaquin's notebook (ideas, this week's tasks, the Pila, projects) moved from a claude.ai artifact to a Cloudflare
+Worker with a D1 database, a private API behind Cloudflare Access, an installable PWA, an audit log and an MCP
+connector for Claude. Created from the `ping` template (ADR-0002), whose ADRs 0001–0013 it inherits.
+**Real personal data lives only in D1, never in this public repo**: tests and examples use invented data.
 
-Cross-system plan and context: Joaquin's context folder `2026 - Migraciones` (`AGENTS.md`, `docs/plan/`).
+Cross-system plan and context: Joaquin's context folder `2026 - Migraciones` (`AGENTS.md`,
+`docs/plan/02-libreta.md`).
 
 ## 1. How we work (non-negotiable)
 
@@ -101,20 +103,19 @@ Commits in a PR follow that order (tests commit, then implementation commit) whe
 
 ## 4. Plan
 
+The template's notes API, notes spec and their tests stay until the cards API replaces them (PR 2).
+
 | # | PR | Status |
 | --- | --- | --- |
-| 1 | `docs/fundamentos`: this file, ADRs 0001–0010, specs, API contract, DB schema | Done (2026-11-26) |
-| 2 | `feat/acceso`: tooling + CI + Access gate spec (`ACC-*`) + `/api/me` | Done (2026-11-26, through #6) |
-| 3 | `feat/notas`: migration, audit log, notes API and audit spec (`NOTE-*`, `AUD-*`) | Done (2026-11-26, #6) |
-| 4 | `feat/pwa`: installable PWA, PWA spec (`PWA-*`) | Done (2026-11-26, through #6) |
-| 5 | `feat/browser-tests`: Playwright tests for the PWA spec in CI (ADR-0011) | Done (2026-11-26) |
-| 5b | Secret scan with gitleaks in CI (ADR-0012) | Done (2026-11-29, #9) |
-| 5c | README: setup order and non-production deploy command | Done (2026-11-29, #10) |
-| 6 | Setup in Cloudflare (Joaquin, steps in README) + first deploy + checklist | Done (2026-11-29); PWA-08 (session expiry) still to see |
-| 7a | MCP connector: ADR-0013 + spec (`MCP-*`) | Done (2026-11-29, #11) |
-| 7b | MCP connector: tests + code | Done (2026-11-29, #12); works from claude.ai web, Android and Claude Code |
-| 7c | Stop tracking `test-results/.last-run.json` | Open (#13) |
-| 8 | Mark repo as GitHub template | After 7 |
+| 1 | `docs`: specs for cards (`CARD-*`), views (`VIEW-*`), projects (`PRJ-*`) and capture (`CAP-*`); this plan | Open |
+| 2 | Cards: migration, API, audit (replaces the template's notes) | After 1 |
+| 3 | Projects: migration and API | After 2 |
+| 4 | PWA: tabs, cards and editor (`VIEW-*`, `CARD-*` UI) | After 2 |
+| 5 | PWA: Proyectos tab, project page, counters, star (`PRJ-*` UI) | After 3–4 |
+| 6 | Capture: install, Android share target, offline queue (`CAP-*`) | After 4 |
+| 7 | MCP connector tools for cards and projects (spec + code) | After 3 |
+| 8 | Import from the artifact (spec + script; mapping kept in the private context repo) | After 3 |
+| 9 | Setup in Cloudflare (Joaquin, README) + first deploy + import + a week side by side | After 6–8 |
 
 ## 5. Commands
 
