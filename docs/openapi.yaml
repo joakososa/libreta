@@ -201,76 +201,13 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "500": { $ref: "#/components/responses/ServerError" }
 
-  # The template's notes API: removed by plan PR 7b once nothing uses it.
-  /api/notes:
-    get:
-      operationId: listNotes
-      summary: (Template) visible notes, newest first.
-      responses:
-        "200":
-          description: Notes.
-          content:
-            application/json:
-              schema:
-                type: array
-                items: { $ref: "#/components/schemas/Note" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "500": { $ref: "#/components/responses/ServerError" }
-    post:
-      operationId: createNote
-      summary: (Template) creates a note; the same id and text is a safe retry.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                id: { type: string, format: uuid }
-                text: { type: string, minLength: 1, maxLength: 2000 }
-              required: [text]
-      responses:
-        "201": { description: Created., content: { application/json: { schema: { $ref: "#/components/schemas/Note" } } } }
-        "200": { description: Already existed., content: { application/json: { schema: { $ref: "#/components/schemas/Note" } } } }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "409": { description: The id exists with another text., content: { application/json: { schema: { $ref: "#/components/schemas/NoteConflict" } } } }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "500": { $ref: "#/components/responses/ServerError" }
-  /api/notes/{id}:
-    patch:
-      operationId: updateNote
-      summary: (Template) changes the text or soft-deletes a note.
-      parameters:
-        - { name: id, in: path, required: true, schema: { type: string } }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                version: { type: integer }
-                text: { type: string }
-                delete: { const: true }
-              required: [version]
-      responses:
-        "200": { description: Updated., content: { application/json: { schema: { $ref: "#/components/schemas/Note" } } } }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { description: Stale version., content: { application/json: { schema: { $ref: "#/components/schemas/NoteConflict" } } } }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "500": { $ref: "#/components/responses/ServerError" }
-
 components:
   responses:
     BadRequest:
       description: Invalid input; nothing was written.
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     NotFound:
-      description: Unknown card or project (or note).
+      description: Unknown card or project.
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     Unauthorized:
       description: Missing, invalid, expired or foreign Access token.
@@ -440,24 +377,5 @@ components:
       properties:
         error: { type: string }
         current: { $ref: "#/components/schemas/Project" }
-      required: [error, current]
-      additionalProperties: false
-
-    Note:
-      type: object
-      properties:
-        id: { $ref: "#/components/schemas/Uuid" }
-        text: { type: string }
-        createdAt: { $ref: "#/components/schemas/Instant" }
-        updatedAt: { $ref: "#/components/schemas/Instant" }
-        version: { type: integer }
-        deletedAt: { oneOf: [{ $ref: "#/components/schemas/Instant" }, { type: "null" }] }
-      required: [id, text, createdAt, updatedAt, version, deletedAt]
-      additionalProperties: false
-    NoteConflict:
-      type: object
-      properties:
-        error: { type: string }
-        current: { $ref: "#/components/schemas/Note" }
       required: [error, current]
       additionalProperties: false

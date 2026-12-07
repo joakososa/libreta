@@ -18,7 +18,7 @@ browser / Android PWA ──▶ Cloudflare Access (only Joaquin) ──▶ Worke
 | Path | What |
 | --- | --- |
 | `src/core/` | **Template code**, copied as-is into every system: Access JWT verification, audit log |
-| `src/notes.ts` | Data access for this system (shared by the API and the MCP tools) |
+| `src/cards.ts`, `src/projects.ts` | Data access for this system (shared by the API and the MCP tools) |
 | `src/mcp.ts` | MCP connector: stateless `POST /mcp`, tools for cards and projects (`docs/specs/mcp.md`, ADR-0013) |
 | `src/app.ts` | Hono app: `/api/*` and `/mcp` routes, `no-store`, Access middleware, static fallback |
 | `src/index.ts` | Worker entry |
@@ -64,7 +64,7 @@ That is on purpose (fail closed). The tests cover the API with locally signed to
 6. **Checklist after the first deploy:**
    - [ ] `https://ping.joakososa.dev` asks for the Access login, then opens.
    - [ ] Workers & Pages → ping → Settings → Domains & Routes: **workers.dev and Preview URLs disabled**.
-   - [ ] `curl -i https://ping.joakososa.dev/api/notes` without logging in does not return notes.
+   - [ ] `curl -i https://ping.joakososa.dev/api/cards` without logging in does not return cards.
    - [ ] Install on Android (Chrome menu → Add to home screen / Install app) and add a note.
    - [ ] A row appears in `audit_log` for every write (D1 console: `SELECT * FROM audit_log ORDER BY id DESC`).
 7. **MCP connector for Claude** (ADR-0013, MCP connector authenticated by Access Managed OAuth):
