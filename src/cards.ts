@@ -2,6 +2,7 @@
 // tools (actor "mcp") and the import script (actor "script"), so the rules hold whoever writes.
 
 import { auditIfChanged, type Actor } from "./core/audit";
+import { isUuid, projectExists } from "./projects";
 
 export const TEXT_MAX = 500;
 export const NOTE_MAX = 5000;
@@ -24,6 +25,7 @@ export interface Card {
   text: string;
   note: string;
   links: Link[];
+  projectId: string | null;
   state: CardState;
   stateSince: string;
   day: string | null;
@@ -40,6 +42,7 @@ interface CardRow {
   text: string;
   note: string;
   links_json: string;
+  project_id: string | null;
   state: CardState;
   state_since: string;
   day: string | null;
@@ -56,6 +59,7 @@ const fromRow = (row: CardRow): Card => ({
   text: row.text,
   note: row.note,
   links: JSON.parse(row.links_json) as Link[],
+  projectId: row.project_id,
   state: row.state,
   stateSince: row.state_since,
   day: row.day,
@@ -164,6 +168,12 @@ function position(value: unknown): number | null {
   return value;
 }
 
+function projectId(value: unknown): string | null {
+  if (value === null) return null;
+  if (!isUuid(value)) return fail("projectId must be a project id or null");
+  return value.toLowerCase();
+}
+
 function stateSince(value: unknown, now: Date): string {
   if (typeof value !== "string" || !ISO_TIME.test(value) || Number.isNaN(Date.parse(value))) {
     return fail("stateSince must be an ISO 8601 time");
@@ -213,6 +223,7 @@ export interface CreateInput {
   day?: unknown;
   time?: unknown;
   dueDate?: unknown;
+  projectId?: unknown;
 }
 
 /**
@@ -245,6 +256,7 @@ export async function createCard(
       text: checkTextLength(split.text),
       note: input.note === undefined ? "" : note(input.note),
       links: checkLinksCount([...(input.links === undefined ? [] : links(input.links)), ...split.found]),
+      projectId: input.projectId === undefined ? null : projectId(input.projectId),
       state: cardState,
       stateSince: ts,
       day,
@@ -259,13 +271,14 @@ export async function createCard(
     if (error instanceof Invalid) return invalid(error.message);
     throw error;
   }
+  if (card.projectId !== null && !(await projectExists(db, card.projectId))) return invalid("projectId: unknown project");
 
   const [insert] = await db.batch([
     db
       .prepare(
         `INSERT OR IGNORE INTO cards (id, text, note, links_json, state, state_since, day, time, due_date, position,
-           created_at, updated_at, version)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+           project_id, created_at, updated_at, version)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
       )
       .bind(...rowValues(card), card.createdAt, card.updatedAt),
     auditIfChanged(db, {
@@ -288,7 +301,18 @@ export async function createCard(
   return { ok: false, error: "not_found" };
 }
 
-const EDITABLE = ["text", "note", "links", "state", "stateSince", "day", "time", "dueDate", "position"] as const;
+const EDITABLE = [
+  "text",
+  "note",
+  "links",
+  "projectId",
+  "state",
+  "stateSince",
+  "day",
+  "time",
+  "dueDate",
+  "position",
+] as const;
 
 /** Partial update with optimistic concurrency (CARD-26, CARD-29 to CARD-31). There is no delete: discarding is a state. */
 export async function updateCard(
@@ -320,10 +344,12 @@ export async function updateCard(
     if (has("time")) patch.time = time(input.time);
     if (has("dueDate")) patch.dueDate = nullableDate(input.dueDate, "dueDate");
     if (has("position")) patch.position = position(input.position);
+    if (has("projectId")) patch.projectId = projectId(input.projectId);
   } catch (error) {
     if (error instanceof Invalid) return invalid(error.message);
     throw error;
   }
+  if (patch.projectId && !(await projectExists(db, patch.projectId))) return invalid("projectId: unknown project");
 
   const before = await getCard(db, id);
   if (!before) return { ok: false, error: "not_found" };
@@ -350,6 +376,7 @@ export async function updateCard(
     text: patch.text ?? before.text,
     note: patch.note ?? before.note,
     links: patch.links ?? before.links,
+    projectId: has("projectId") ? patch.projectId! : before.projectId,
     state: nextState,
     // CARD-30: a state change restarts the days in stage, unless the caller says when (Deshacer).
     stateSince: patch.stateSince ?? (stateChanged ? ts : before.stateSince),
@@ -366,7 +393,7 @@ export async function updateCard(
     db
       .prepare(
         `UPDATE cards SET text = ?, note = ?, links_json = ?, state = ?, state_since = ?, day = ?, time = ?,
-           due_date = ?, position = ?, updated_at = ?, version = version + 1
+           due_date = ?, position = ?, project_id = ?, updated_at = ?, version = version + 1
          WHERE id = ? AND version = ?`,
       )
       .bind(...rowValues(after).slice(1), ts, id, before.version),
@@ -381,7 +408,7 @@ export async function updateCard(
   return { ok: false, error: "conflict", current };
 }
 
-/** Column values in table order, from `id` to `position`. */
+/** Column values in table order, from `id` to `project_id`. */
 function rowValues(card: Card) {
   return [
     card.id,
@@ -394,5 +421,6 @@ function rowValues(card: Card) {
     card.time,
     card.dueDate,
     card.position,
+    card.projectId,
   ] as const;
 }
