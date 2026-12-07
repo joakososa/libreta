@@ -15,7 +15,8 @@
     ]
   },
   "include": [
-    "pwa.spec.ts",
+    "*.spec.ts",
+    "helpers.ts",
     "../playwright.config.ts"
   ]
 }

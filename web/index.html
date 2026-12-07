@@ -3,8 +3,8 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#1f2a37" />
-    <title>Ping</title>
+    <meta name="theme-color" content="#1b2a3a" />
+    <title>Libreta</title>
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" href="/icons/icon-192.png" />
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
@@ -12,38 +12,42 @@
     <script type="module" src="/app.js"></script>
   </head>
   <body>
-    <header class="topbar">
-      <h1>Ping</h1>
-      <span id="who" class="who"></span>
-    </header>
+    <div class="wrap">
+      <header class="topbar">
+        <h1>Libreta</h1>
+        <span class="today" id="today"></span>
+      </header>
 
-    <div id="notice" class="notice" role="status" hidden>
-      <span id="notice-text"></span>
-      <button id="notice-action" type="button" hidden></button>
-    </div>
+      <div id="notice" class="notice" role="status" hidden>
+        <span id="notice-text"></span>
+        <button id="notice-action" type="button" hidden></button>
+      </div>
 
-    <main>
-      <form id="new-note" class="new-note" autocomplete="off">
-        <textarea id="new-note-text" rows="2" maxlength="2000" placeholder="Escribí una nota…" aria-label="Nueva nota" required></textarea>
-        <button type="submit">Anotar</button>
+      <form class="add" id="add-form" autocomplete="off">
+        <input id="add-input" aria-label="Anotar algo" placeholder="Anotá un link, una idea o una tarea…" enterkeyhint="done" maxlength="2500" />
+        <button class="primary" type="submit" id="add-btn">Anotar</button>
       </form>
 
-      <p id="empty" class="empty" hidden>Todavía no hay notas.</p>
-      <ul id="list" class="list"></ul>
-    </main>
+      <div class="search-wrap">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="7" cy="7" r="5" /><path d="M11 11l3.5 3.5" stroke-linecap="round" /></svg>
+        <input class="search" id="search-input" type="search" aria-label="Buscar" placeholder="Buscar en toda la libreta…" autocomplete="off" />
+      </div>
 
-    <template id="note-template">
-      <li class="note">
-        <p class="text"></p>
-        <div class="meta">
-          <span class="date"></span>
-          <span class="status"></span>
-          <span class="actions">
-            <button type="button" class="edit">Editar</button>
-            <button type="button" class="delete">Borrar</button>
-          </span>
-        </div>
-      </li>
-    </template>
+      <section class="soon" id="soon" hidden></section>
+
+      <nav class="tabs" role="tablist" id="tabs">
+        <button role="tab" data-tab="inbox" aria-selected="false">Inbox<span class="count" id="c-inbox"></span></button>
+        <button role="tab" data-tab="hoy" aria-selected="false">Hoy<span class="count" id="c-hoy"></span></button>
+        <button role="tab" data-tab="semana" aria-selected="false">Esta semana<span class="count" id="c-semana"></span></button>
+        <button role="tab" data-tab="pila" aria-selected="false">Pila<span class="count" id="c-pila"></span></button>
+        <button role="tab" data-tab="referencias" aria-selected="false">Referencias</button>
+        <button role="tab" data-tab="archivo" aria-selected="false">Archivo</button>
+      </nav>
+
+      <main id="view" class="sheet">
+        <div class="empty"><strong>Abriendo la libreta…</strong></div>
+      </main>
+    </div>
+    <div class="toast" id="toast" role="status" hidden></div>
   </body>
 </html>
