@@ -119,3 +119,56 @@ export const sectionTexts = (page: Page, title: string) =>
     }
     return out;
   }, title);
+
+export type Project = {
+  id: string;
+  name: string;
+  description: string;
+  color: string | null;
+  parentId: string | null;
+  archivedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  version: number;
+};
+
+export async function apiProject(request: APIRequestContext, body: Record<string, unknown>): Promise<Project> {
+  const res = await request.post("/api/projects", { data: body });
+  expect(res.status()).toBe(201);
+  return res.json();
+}
+
+export async function apiGetProject(request: APIRequestContext, id: string): Promise<Project> {
+  const all = (await (await request.get("/api/projects")).json()) as Project[];
+  return all.find((p) => p.id === id)!;
+}
+
+let pseq = 0;
+/** A project object for mocked lists. */
+export function fakeProject(name: string, fields: Partial<Project> = {}): Project {
+  pseq += 1;
+  const at = new Date(Date.UTC(2026, 0, 1, 12, 0, pseq)).toISOString();
+  return {
+    id: `00000000-0000-4000-9000-${String(pseq).padStart(12, "0")}`,
+    name,
+    description: "",
+    color: fields.parentId ? null : "blue",
+    parentId: null,
+    archivedAt: null,
+    createdAt: at,
+    updatedAt: at,
+    version: 1,
+    ...fields,
+  };
+}
+
+/** Serves `projects` as the list from the server; writes still reach the test server. */
+export async function mockProjects(page: Page, projects: Project[]) {
+  await page.route("**/api/projects", (route) =>
+    route.request().method() === "GET" ? route.fulfill({ json: projects }) : route.continue(),
+  );
+}
+
+/** A row of the projects tree (Proyectos tab or a project's sub-projects), found by the project's name. */
+export const projectRow = (page: Page, name: string) =>
+  page.locator(".prow", { has: page.locator(".pname", { hasText: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`) }) });

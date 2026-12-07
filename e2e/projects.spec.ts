@@ -1,0 +1,386 @@
+// Spec: docs/specs/projects.md (PRJ-*), the app side. The server rules (PRJ-16 to PRJ-24) are tested in test/projects.test.ts.
+// Tests that check whole lists serve invented projects and cards (mockProjects, mockCards); the others create
+// their own projects on the TEST-ONLY server (e2e/worker.ts) with unique names.
+
+import { expect, test, type Page } from "@playwright/test";
+import {
+  addDays,
+  apiCreate,
+  apiGet,
+  apiGetProject,
+  apiPatch,
+  apiProject,
+  card,
+  fake,
+  fakeProject,
+  goTab,
+  mockCards,
+  mockProjects,
+  open,
+  projectRow,
+  tab,
+  todayAR,
+  unique,
+  write,
+} from "./helpers";
+
+const today = todayAR();
+const dotColor = (page: Page, name: string) =>
+  projectRow(page, name)
+    .locator(".dot")
+    .evaluate((el) => getComputedStyle(el).backgroundColor);
+
+async function openProject(page: Page, name: string) {
+  await goTab(page, "Proyectos");
+  await projectRow(page, name).click();
+  await expect(page.locator(".ptitle")).toHaveText(name);
+}
+
+test.describe("structure and colour", () => {
+  test("PRJ-01 the box in Proyectos creates a project; 'Nuevo subproyecto' creates one inside it", async ({ page, request }) => {
+    await open(page);
+    await goTab(page, "Proyectos");
+    await expect(page.getByLabel("Anotar algo")).toHaveAttribute("placeholder", "Nuevo proyecto…");
+    const name = unique("Proyecto nuevo");
+    await write(page, name);
+    await expect(page.locator("#toast")).toContainText("Proyecto creado");
+    await expect(projectRow(page, name)).toBeVisible();
+    const all = (await (await request.get("/api/projects")).json()) as { name: string; parentId: string | null }[];
+    expect(all.find((p) => p.name === name)).toMatchObject({ parentId: null });
+
+    await projectRow(page, name).click();
+    await page.getByRole("button", { name: "Nuevo subproyecto" }).click();
+    const sub = unique("Sub");
+    await page.getByLabel("Nombre del subproyecto").fill(sub);
+    await page.getByRole("button", { name: "Crear" }).click();
+    await expect(projectRow(page, sub)).toBeVisible(); // listed on the parent's page
+    await goTab(page, "Proyectos");
+    await expect(projectRow(page, sub)).toHaveAttribute("data-depth", "1");
+  });
+
+  test("PRJ-02 a top-level project created without a colour gets one", async ({ page, request }) => {
+    await open(page);
+    await goTab(page, "Proyectos");
+    const name = unique("Sin color elegido");
+    await write(page, name);
+    await expect(projectRow(page, name)).toBeVisible();
+    const all = (await (await request.get("/api/projects")).json()) as { name: string; color: string | null }[];
+    expect(all.find((p) => p.name === name)!.color).not.toBeNull();
+    expect(await dotColor(page, name)).not.toBe("rgba(0, 0, 0, 0)");
+  });
+
+  test("PRJ-03 a sub-project shows its parent's colour until it gets its own; 'Igual que el padre' goes back", async ({ page, request }) => {
+    const parent = await apiProject(request, { name: unique("Padre"), color: "green" });
+    const child = await apiProject(request, { name: unique("Hijo"), parentId: parent.id });
+    await open(page);
+    await goTab(page, "Proyectos");
+    expect(await dotColor(page, child.name)).toBe(await dotColor(page, parent.name));
+
+    await openProject(page, child.name);
+    await page.getByRole("button", { name: "Editar" }).click();
+    await page.getByLabel("Color").selectOption({ label: "Violeta" });
+    await page.getByRole("button", { name: "Guardar" }).click();
+    await expect.poll(async () => (await apiGetProject(request, child.id)).color).toBe("purple");
+    await goTab(page, "Proyectos");
+    expect(await dotColor(page, child.name)).not.toBe(await dotColor(page, parent.name));
+
+    await openProject(page, child.name);
+    await page.getByRole("button", { name: "Editar" }).click();
+    await page.getByLabel("Color").selectOption({ label: "Igual que el padre" });
+    await page.getByRole("button", { name: "Guardar" }).click();
+    await expect.poll(async () => (await apiGetProject(request, child.id)).color).toBeNull();
+    await goTab(page, "Proyectos");
+    expect(await dotColor(page, child.name)).toBe(await dotColor(page, parent.name));
+  });
+
+  test("PRJ-03 a top-level project cannot be left without a colour", async ({ page, request }) => {
+    const top = await apiProject(request, { name: unique("Arriba") });
+    await open(page);
+    await openProject(page, top.name);
+    await page.getByRole("button", { name: "Editar" }).click();
+    const options = await page.getByLabel("Color").locator("option").allTextContents();
+    expect(options).not.toContain("Igual que el padre");
+    expect(options).toHaveLength(10);
+  });
+
+  test("PRJ-04 a project moves under another or to the top level, never under itself or its sub-projects", async ({ page, request }) => {
+    const a = await apiProject(request, { name: unique("A") });
+    const b = await apiProject(request, { name: unique("B"), parentId: a.id });
+    const c = await apiProject(request, { name: unique("C") });
+    await open(page);
+    await openProject(page, a.name);
+    await page.getByRole("button", { name: "Editar" }).click();
+    const parents = await page.getByLabel("Dentro de").locator("option").allTextContents();
+    expect(parents[0]).toBe("Ninguno (arriba de todo)");
+    expect(parents).toContain(c.name);
+    expect(parents.some((p) => p.includes(a.name))).toBe(false);
+    expect(parents.some((p) => p.includes(b.name))).toBe(false);
+    await page.getByLabel("Dentro de").selectOption({ label: c.name });
+    await page.getByRole("button", { name: "Guardar" }).click();
+    await expect.poll(async () => (await apiGetProject(request, a.id)).parentId).toBe(c.id);
+    await expect(page.locator(".ppath")).toContainText(c.name);
+
+    await page.getByRole("button", { name: "Editar" }).click();
+    await page.getByLabel("Dentro de").selectOption({ label: "Ninguno (arriba de todo)" });
+    await page.getByRole("button", { name: "Guardar" }).click();
+    await expect.poll(async () => (await apiGetProject(request, a.id)).parentId).toBeNull();
+  });
+
+  test("PRJ-05 a repeated name among siblings is refused and nothing is saved", async ({ page, request }) => {
+    const name = unique("Repetido");
+    await apiProject(request, { name });
+    await open(page);
+    await goTab(page, "Proyectos");
+    await write(page, name.toUpperCase());
+    await expect(page.locator("#toast")).toContainText("Ya hay un proyecto con ese nombre ahí");
+    const all = (await (await request.get("/api/projects")).json()) as { name: string }[];
+    expect(all.filter((p) => p.name.toLowerCase() === name.toLowerCase())).toHaveLength(1);
+    await expect(projectRow(page, name.toUpperCase())).toHaveCount(0);
+  });
+});
+
+test.describe("projects on cards", () => {
+  test("PRJ-06 the card editor lists active projects as a tree, plus 'Sin proyecto'", async ({ page, request }) => {
+    const top = await apiProject(request, { name: unique("Casa") });
+    const sub = await apiProject(request, { name: unique("Cocina"), parentId: top.id });
+    const gone = await apiProject(request, { name: unique("Archivado") });
+    await request.patch(`/api/projects/${gone.id}`, { data: { version: 1, archived: true } });
+    const c = await apiCreate(request, { text: unique("con proyecto"), state: "backlog" });
+    await open(page);
+    await goTab(page, "Pila");
+    await card(page, c.text).getByRole("button", { name: "Editar" }).click();
+    const options = await page.getByLabel("Proyecto").locator("option").allTextContents();
+    expect(options[0]).toBe("Sin proyecto");
+    expect(options).toContain(`${top.name} › ${sub.name}`);
+    expect(options).not.toContain(gone.name);
+    await page.getByLabel("Proyecto").selectOption({ label: `${top.name} › ${sub.name}` });
+    await page.getByRole("button", { name: "Guardar" }).click();
+    await expect.poll(async () => (await apiGet(request, c.id)).projectId).toBe(sub.id);
+    // CARD-13 still holds: changing the project keeps the days in stage.
+    expect((await apiGet(request, c.id)).stateSince).toBe(c.stateSince);
+  });
+
+  test("PRJ-07 a card shows its project's path as a chip; tapping it opens the project", async ({ page, request }) => {
+    const a = await apiProject(request, { name: unique("Sitio") });
+    const b = await apiProject(request, { name: "Blog", parentId: a.id });
+    const c = await apiCreate(request, { text: unique("con chip"), state: "backlog", projectId: b.id });
+    await open(page);
+    await goTab(page, "Pila");
+    const chip = card(page, c.text).locator('[data-chip="project"]');
+    await expect(chip).toHaveText(`${a.name} › Blog`);
+    await chip.click();
+    await expect(tab(page, "Proyectos")).toHaveAttribute("aria-selected", "true");
+    await expect(page.locator(".ptitle")).toHaveText("Blog");
+  });
+
+  test("PRJ-07 a path that does not fit one line is shortened in the middle", async ({ browser }) => {
+    const page = await (await browser.newContext({ viewport: { width: 360, height: 740 } })).newPage();
+    const top = fakeProject("Proyecto largo");
+    const mid = fakeProject("Un nivel intermedio con un nombre bastante largo", { parentId: top.id });
+    const leaf = fakeProject("Contenido", { parentId: mid.id });
+    await mockProjects(page, [top, mid, leaf]);
+    await mockCards(page, [fake("tarjeta profunda", { state: "backlog", projectId: leaf.id })]);
+    await open(page);
+    await goTab(page, "Pila");
+    await expect(card(page, "tarjeta profunda").locator('[data-chip="project"]')).toHaveText(
+      "Proyecto largo › … › Contenido",
+    );
+  });
+});
+
+test.describe("progress: the star", () => {
+  test("PRJ-08 the star counts done cards of the project and its sub-projects, not discarded ones", async ({ page }) => {
+    const top = fakeProject("Salud");
+    const sub = fakeProject("Yoga", { parentId: top.id });
+    await mockProjects(page, [top, sub]);
+    await mockCards(page, [
+      fake("hecha arriba", { state: "done", projectId: top.id }),
+      fake("hecha abajo", { state: "done", projectId: sub.id }),
+      fake("otra hecha abajo", { state: "done", projectId: sub.id }),
+      fake("descartada", { state: "discarded", projectId: top.id }),
+      fake("abierta", { state: "backlog", projectId: sub.id }),
+    ]);
+    await open(page);
+    await goTab(page, "Proyectos");
+    await expect(projectRow(page, "Salud").locator(".star")).toHaveText("★ 3");
+    await expect(projectRow(page, "Yoga").locator(".star")).toHaveText("★ 2");
+  });
+
+  test("PRJ-09 marking done shows the top-level project's new star count; 'Deshacer' takes it back", async ({ page, request }) => {
+    const top = await apiProject(request, { name: unique("Premio") });
+    const sub = await apiProject(request, { name: unique("Parte"), parentId: top.id });
+    const old = await apiCreate(request, { text: unique("ya hecha"), state: "backlog", projectId: top.id });
+    await apiPatch(request, old, { state: "done" });
+    const c = await apiCreate(request, { text: unique("a premiar"), state: "backlog", projectId: sub.id });
+    await open(page);
+    await goTab(page, "Pila");
+    await card(page, c.text).getByLabel("Marcar como hecha").click();
+    await expect(page.locator("#toast")).toContainText(`Hecho · ★ 2 en ${top.name}`);
+    await goTab(page, "Proyectos");
+    await expect(projectRow(page, top.name).locator(".star")).toHaveText("★ 2");
+    await page.locator("#toast").getByRole("button", { name: "Deshacer" }).click();
+    await expect(projectRow(page, top.name).locator(".star")).toHaveText("★ 1");
+    await expect.poll(async () => (await apiGet(request, c.id)).state).toBe("backlog");
+  });
+});
+
+test.describe("Proyectos tab and project page", () => {
+  test("PRJ-10 the tab lists active projects as a tree, alphabetical, with star and open tasks", async ({ page }) => {
+    const zeta = fakeProject("Zeta");
+    const alfa = fakeProject("alfa");
+    const beta = fakeProject("Beta", { parentId: zeta.id });
+    const abeja = fakeProject("Abeja", { parentId: zeta.id });
+    const archived = fakeProject("Guardado", { archivedAt: "2026-02-01T00:00:00.000Z" });
+    await mockProjects(page, [zeta, alfa, beta, abeja, archived]);
+    await mockCards(page, [
+      fake("semana", { state: "week", projectId: beta.id }),
+      fake("pila", { state: "backlog", projectId: zeta.id }),
+      fake("idea", { state: "inbox", projectId: zeta.id }),
+      fake("hecha", { state: "done", projectId: abeja.id }),
+    ]);
+    await open(page);
+    await goTab(page, "Proyectos");
+    const rows = page.locator("#view .ptree .prow");
+    expect(await rows.locator(".pname").allTextContents()).toEqual(["alfa", "Zeta", "Abeja", "Beta"]);
+    expect(await rows.evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.depth))).toEqual(["0", "0", "1", "1"]);
+    await expect(projectRow(page, "Zeta").locator(".open")).toHaveText("2 abiertas");
+    await expect(projectRow(page, "Zeta").locator(".star")).toHaveText("★ 1");
+    await expect(projectRow(page, "Beta").locator(".open")).toHaveText("1 abierta");
+    await projectRow(page, "Beta").click();
+    await expect(page.locator(".ptitle")).toHaveText("Beta");
+  });
+
+  test("PRJ-11 the page shows path, description, sub-projects and its own cards, done ones crossed out", async ({ page }) => {
+    const top = fakeProject("Casa");
+    const p = fakeProject("Cocina", { parentId: top.id, description: "Todo lo de la cocina" });
+    const sub = fakeProject("Heladera", { parentId: p.id });
+    await mockProjects(page, [top, p, sub]);
+    await mockCards(page, [
+      fake("en la semana", { state: "week", day: today, projectId: p.id }),
+      fake("en la pila", { state: "backlog", projectId: p.id }),
+      fake("una idea", { state: "inbox", projectId: p.id }),
+      fake("hecha antes", { state: "done", projectId: p.id, stateSince: "2026-02-01T10:00:00.000Z" }),
+      fake("hecha después", { state: "done", projectId: p.id, stateSince: "2026-02-02T10:00:00.000Z" }),
+      fake("descartada", { state: "discarded", projectId: p.id }),
+      fake("de referencia", { state: "reference", projectId: p.id }),
+      fake("del subproyecto", { state: "backlog", projectId: sub.id }),
+    ]);
+    await open(page);
+    await openProject(page, "Cocina");
+    await expect(page.locator(".ppath")).toHaveText("Proyectos › Casa › Cocina");
+    await expect(page.locator(".pdesc")).toHaveText("Todo lo de la cocina");
+    await expect(projectRow(page, "Heladera")).toBeVisible();
+    const titles = await page.locator("#view .sec h3").allTextContents();
+    expect(titles).toEqual(["Esta semana", "Pila", "Inbox", "Hechas"]);
+    const texts = await page.locator("#view .item .txt").allTextContents();
+    expect(texts).toEqual(["en la semana", "en la pila", "una idea", "hecha después", "hecha antes"]);
+    await expect(card(page, "hecha antes")).toHaveClass(/done/);
+    await page.locator(".ppath").getByRole("button", { name: "Casa" }).click();
+    await expect(page.locator(".ptitle")).toHaveText("Casa");
+  });
+
+  test("PRJ-11 a project changed elsewhere is not overwritten", async ({ page, request }) => {
+    const p = await apiProject(request, { name: unique("Compartido") });
+    await open(page);
+    await openProject(page, p.name);
+    await request.patch(`/api/projects/${p.id}`, { data: { version: 1, description: "desde Claude" } });
+    await page.getByRole("button", { name: "Editar" }).click();
+    await page.getByLabel("Descripción").fill("desde la app");
+    await page.getByRole("button", { name: "Guardar" }).click();
+    await expect(page.locator("#toast")).toContainText("Este proyecto cambió en otro lado");
+    await expect(page.locator(".pdesc")).toHaveText("desde Claude");
+    expect((await apiGetProject(request, p.id)).description).toBe("desde Claude");
+  });
+
+  test("PRJ-12 'Archivar' hides the project and its sub-projects; 'Restaurar' brings them back; cards keep their chip", async ({ page, request }) => {
+    const p = await apiProject(request, { name: unique("Terminado") });
+    const sub = await apiProject(request, { name: unique("Parte"), parentId: p.id });
+    const c = await apiCreate(request, { text: unique("de un archivado"), state: "backlog", projectId: sub.id });
+    await open(page);
+    await openProject(page, p.name);
+    await page.getByRole("button", { name: "Archivar" }).click();
+    await expect(page.locator("#toast")).toContainText("Archivado");
+    await goTab(page, "Proyectos");
+    await expect(page.locator(".ptree").locator(".pname", { hasText: p.name })).toHaveCount(0);
+    await expect(page.locator(".ptree").locator(".pname", { hasText: sub.name })).toHaveCount(0);
+    const archived = page.locator("details.archived");
+    await archived.locator("summary").click();
+    await expect(archived).toContainText(p.name);
+
+    await goTab(page, "Pila");
+    await expect(card(page, c.text).locator('[data-chip="project"]')).toHaveText(`${p.name} › ${sub.name}`);
+    await card(page, c.text).getByRole("button", { name: "Editar" }).click();
+    // The card's own (archived) project stays selectable, so saving does not drop it; other archived ones are not listed.
+    await expect(page.getByLabel("Proyecto")).toHaveValue(sub.id);
+    await page.getByRole("button", { name: "Cancelar" }).click();
+
+    await goTab(page, "Proyectos");
+    await page.locator("details.archived summary").click();
+    await page.locator("details.archived").locator(".arow", { hasText: p.name }).getByRole("button", { name: "Restaurar" }).click();
+    await expect(projectRow(page, p.name)).toBeVisible();
+    await expect(projectRow(page, sub.name)).toBeVisible();
+  });
+});
+
+test.describe("projects counter", () => {
+  function setup() {
+    const salud = fakeProject("Salud");
+    const yoga = fakeProject("Yoga", { parentId: salud.id });
+    const casa = fakeProject("Casa");
+    const moto = fakeProject("Moto");
+    const viejo = fakeProject("Viejo", { archivedAt: "2026-02-01T00:00:00.000Z" });
+    const projects = [salud, yoga, casa, moto, viejo];
+    const cards = [
+      fake("yoga hoy", { state: "week", day: today, projectId: yoga.id }),
+      fake("salud atrasada", { state: "week", day: addDays(today, -1), projectId: salud.id }),
+      fake("casa mañana", { state: "week", day: addDays(today, 1), projectId: casa.id }),
+      fake("suelta hoy", { state: "week", day: today }),
+      fake("moto pila", { state: "backlog", projectId: moto.id }),
+      fake("viejo pila", { state: "backlog", projectId: viejo.id }),
+      fake("idea de casa", { state: "inbox", projectId: casa.id }),
+    ];
+    return { projects, cards };
+  }
+
+  test("PRJ-13 Hoy, Esta semana and Pila count the top-level projects with cards there", async ({ page }) => {
+    const { projects, cards } = setup();
+    await mockProjects(page, projects);
+    await mockCards(page, cards);
+    await open(page);
+    await goTab(page, "Hoy");
+    await expect(page.locator(".pbadge")).toHaveText("1 proyecto"); // Salud (Yoga counts for it)
+    await goTab(page, "Esta semana");
+    await expect(page.locator(".pbadge")).toHaveText("2 proyectos"); // Salud and Casa: the whole week, Hoy included
+    await goTab(page, "Pila");
+    await expect(page.locator(".pbadge")).toHaveText("1 proyecto"); // Moto; archived projects do not count
+    await goTab(page, "Inbox");
+    await expect(page.locator(".pbadge")).toHaveCount(0);
+  });
+
+  test("PRJ-13 no badge when no card in the tab has a project", async ({ page }) => {
+    await mockProjects(page, [fakeProject("Nada")]);
+    await mockCards(page, [fake("suelta", { state: "backlog" })]);
+    await open(page);
+    await goTab(page, "Pila");
+    await expect(page.locator(".pbadge")).toHaveCount(0);
+  });
+
+  test("PRJ-14 tapping the badge lists the projects, most cards first, with sub-projects and 'Sin proyecto'", async ({ page }) => {
+    const { projects, cards } = setup();
+    await mockProjects(page, projects);
+    await mockCards(page, [...cards, fake("casa otra", { state: "week", projectId: projects[2]!.id })]);
+    await open(page);
+    await goTab(page, "Esta semana");
+    await page.locator(".pbadge").click();
+    const pop = page.locator(".ppop");
+    await expect(pop).toBeVisible();
+    const rows = pop.locator(".pop-row[data-depth='0']");
+    expect(await rows.locator(".pname").allTextContents()).toEqual(["Casa", "Salud"]);
+    expect(await rows.locator(".pcount").allTextContents()).toEqual(["2", "2"]); // a tie goes alphabetical
+    await pop.locator("summary", { hasText: "Salud" }).click();
+    await expect(pop.locator(".pop-row[data-depth='1']", { hasText: "Yoga" }).locator(".pcount")).toHaveText("1");
+    await expect(pop.locator(".pop-none")).toHaveText("Sin proyecto: 1");
+    await page.locator("h1").click();
+    await expect(pop).toBeHidden();
+  });
+});
