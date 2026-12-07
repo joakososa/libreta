@@ -3,6 +3,7 @@ import type { JWTVerifyGetKey } from "jose";
 import { requireAccess, type AccessBindings, type AccessIdentity } from "./core/access";
 import { createCard, listCards, updateCard, type CardResult } from "./cards";
 import { handleMcp } from "./mcp";
+import { createProject, listProjects, updateProject, type ProjectResult } from "./projects";
 import { createNote, listNotes, updateNote, type Note, type Result } from "./notes";
 
 export interface Bindings extends AccessBindings {
@@ -71,6 +72,20 @@ export function createApp(deps: AppDeps) {
     }
   };
 
+  const replyProject = (c: { json: (body: unknown, status?: number) => Response }, result: ProjectResult) => {
+    if (result.ok) return c.json(result.value, result.created ? 201 : 200);
+    switch (result.error) {
+      case "invalid":
+        return c.json({ error: result.message }, 400);
+      case "not_found":
+        return c.json({ error: "Not found" }, 404);
+      case "name_taken":
+        return c.json({ error: result.message }, 409);
+      case "conflict":
+        return c.json({ error: "Changed since you read it", current: result.current }, 409);
+    }
+  };
+
   app.get("/api/me", (c) => c.json({ email: c.var.identity.email }));
 
   // Cards (docs/specs/cards.md, docs/openapi.yaml). No delete route: discarding is a state (CARD-09).
@@ -100,6 +115,21 @@ export function createApp(deps: AppDeps) {
     const body = await readJson(c.req.raw);
     if (!body) return c.json({ error: "Body must be a JSON object" }, 400);
     return reply(c, await updateNote(c.env.DB, c.req.param("id"), body, "pwa"));
+  });
+
+  // Projects (docs/specs/projects.md, PRJ-16 to PRJ-24). No delete route: archiving is the soft delete (PRJ-22).
+  app.get("/api/projects", async (c) => c.json(await listProjects(c.env.DB)));
+
+  app.post("/api/projects", async (c) => {
+    const body = await readJson(c.req.raw);
+    if (!body) return c.json({ error: "Body must be a JSON object" }, 400);
+    return replyProject(c, await createProject(c.env.DB, body, "pwa"));
+  });
+
+  app.patch("/api/projects/:id", async (c) => {
+    const body = await readJson(c.req.raw);
+    if (!body) return c.json({ error: "Body must be a JSON object" }, 400);
+    return replyProject(c, await updateProject(c.env.DB, c.req.param("id"), body, "pwa"));
   });
 
   app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));

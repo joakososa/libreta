@@ -101,7 +101,7 @@ Commits in a PR follow that order (tests commit, then implementation commit) whe
 | [0011](docs/decisions/0011-browser-tests-with-playwright.md) | Accepted (2026-11-29) | PWA requirements tested with Playwright in CI against a test-only Worker that plays Access |
 | [0012](docs/decisions/0012-secret-scan-with-gitleaks.md) | Accepted (2026-11-29) | Every repo from the template scans its whole git history with a pinned gitleaks on every push |
 | [0013](docs/decisions/0013-mcp-connector-with-access-managed-oauth.md) | Accepted (2026-11-29) | MCP connector at stateless `POST /mcp`, authenticated by Access Managed OAuth on the same Access app; the Worker re-checks the same JWT |
-| [0014](docs/decisions/0014-api-contract-in-openapi.md) | Proposed | The API contract is `docs/openapi.yaml`, checked on every test call; behaviour rules a schema cannot say are requirements in the feature specs; no separate API spec |
+| [0014](docs/decisions/0014-api-contract-in-openapi.md) | Accepted (2026-12-07) | The API contract is `docs/openapi.yaml`, checked on every test call; behaviour rules a schema cannot say are requirements in the feature specs; no separate API spec |
 
 ## 4. Plan
 
@@ -111,8 +111,8 @@ the PR that removes their last user removes them.
 | # | PR | Status |
 | --- | --- | --- |
 | 1 | `docs`: specs for cards (`CARD-*`), views (`VIEW-*`), projects (`PRJ-*`) and capture (`CAP-*`); this plan | Done (2026-12-07, #1) |
-| 2 | Cards API: OpenAPI contract (ADR-0014), server rules `CARD-25` to `CARD-32`, migration, API, audit | Open |
-| 3 | Projects: migration and API | After 2 |
+| 2 | Cards API: OpenAPI contract (ADR-0014), server rules `CARD-25` to `CARD-32`, migration, API, audit | Done (2026-12-07, #2) |
+| 3 | Projects API: contract, server rules `PRJ-16` to `PRJ-24`, migration, API, `projectId` on cards | Open |
 | 4 | PWA: tabs, cards and editor (`VIEW-*`, `CARD-*` UI) | After 2 |
 | 5 | PWA: Proyectos tab, project page, counters, star (`PRJ-*` UI) | After 3–4 |
 | 6 | Capture: install, Android share target, offline queue (`CAP-*`) | After 4 |

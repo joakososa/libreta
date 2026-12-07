@@ -1,6 +1,6 @@
 # ADR-0014: The API contract is an OpenAPI file; behaviour rules live in the feature specs
 
-- Status: Proposed
+- Status: Accepted (2026-12-07)
 - Date: 2026-12-07
 
 ## Context

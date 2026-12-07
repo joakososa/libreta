@@ -4,7 +4,8 @@
 - Implements: ADR-0005 (Optimistic concurrency with an integer `version`), ADR-0006 (Soft delete and audit log),
   ADR-0007 (Idempotent creation with client-generated ids)
 - Related: cards (`docs/specs/cards.md`), views (`docs/specs/views.md`)
-- Tests: written in the implementation PRs, recorded in `docs/tests/projects.md`
+- Contract: `docs/openapi.yaml` (ADR-0014) · Schema: `docs/db-schema.md`
+- Tests: recorded in `docs/tests/projects.md` (server rules: `test/projects.test.ts`)
 
 A **project** ("Proyecto" in the UI) says which general topic a task belongs to: "Mantenimiento Moto", "Salud",
 "joakososa.dev". Some never end (Salud), some do (Compra de auto). A project can hold other projects
@@ -69,3 +70,23 @@ of tasks done.
 | Id | Requirement |
 | --- | --- |
 | PRJ-15 | Creating a project is idempotent (ADR-0007): sending the same creation twice (e.g. a retry) creates one project. Every change is checked against the `version` read (ADR-0005) and written to `audit_log` together with the change (ADR-0006). |
+
+## Rules the server keeps
+
+These hold whoever writes: the app, Claude through the connector, or the import script, so the server enforces
+them. The shape of the API (routes, fields, types, limits, status codes) is the contract in `docs/openapi.yaml`
+(ADR-0014, API contract in OpenAPI; behaviour rules in the feature specs); these are the rules a schema cannot say.
+What is only presentation (the tree, inherited colours, the star, the counters) is computed by the app from the
+lists of projects and cards.
+
+| Id | Requirement |
+| --- | --- |
+| PRJ-16 | A new project has its name and description trimmed (no description = empty), no parent unless one is given (top level), is not archived and starts with version 1. Without an id, the server gives it one. |
+| PRJ-17 | **A top-level project always has a colour** (PRJ-02): created, or moved to the top level, without one, it gets the palette colour used by the fewest active top-level projects (ties: palette order). Removing the colour of a top-level project is refused. A sub-project without a colour keeps none: it shows its parent's (PRJ-03). |
+| PRJ-18 | **The tree has no loops** (PRJ-04): a parent must be an existing, active project, and a project can never be moved under itself or under one of its own sub-projects. Both are refused and change nothing. |
+| PRJ-19 | **Names are unique among siblings** (PRJ-05): creating or renaming a project with a name that another project with the same parent already has (ignoring letter case, archived ones included) is refused and writes nothing. The same name under another parent is fine. |
+| PRJ-20 | **A retry never duplicates** (ADR-0007): creating again with the same id and the same name returns the existing project and creates nothing; the same id with another name is refused, with the existing project. |
+| PRJ-21 | **Changes carry the version read** (ADR-0005): a change touches only the fields sent and adds 1 to the version; a change made with an old version is refused with the current project and changes nothing (PRJ-11). |
+| PRJ-22 | **Archiving carries the subtree** (PRJ-12): archiving a project also archives every sub-project below it that is not archived yet; restoring brings the project and every sub-project below it back. Each project that changes gets its own new version and audit row, all in one transaction. Cards keep their project. Nothing is deleted. |
+| PRJ-23 | **A card's project** (PRJ-06) is an existing project, archived ones included (the import needs them), or none; anything else is refused. Changing a card's project keeps its days in stage and its place (CARD-30, CARD-31). |
+| PRJ-24 | **Every write is audited** (ADR-0006): each creation or change adds one row to `audit_log` per project that changed, with who wrote (`pwa`, `mcp` or `script`), the operation, the project id and the whole project before (none on creation) and after, committed together with the write (if an audit row fails, the write is undone). A refused write or a repeated creation adds none. |
