@@ -111,8 +111,8 @@ the PR that removes their last user removes them.
 | # | PR | Status |
 | --- | --- | --- |
 | 1 | `docs`: specs for cards (`CARD-*`), views (`VIEW-*`), projects (`PRJ-*`) and capture (`CAP-*`); this plan | Done (2026-12-07, #1) |
-| 2 | Cards API: OpenAPI contract (ADR-0014), server rules `CARD-25` to `CARD-32`, migration, API, audit | Open |
-| 3 | Projects: migration and API | After 2 |
+| 2 | Cards API: OpenAPI contract (ADR-0014), server rules `CARD-25` to `CARD-32`, migration, API, audit | Done (2026-12-07, #2) |
+| 3 | Projects API: contract, server rules `PRJ-16` to `PRJ-24`, migration, API, `projectId` on cards | Open |
 | 4 | PWA: tabs, cards and editor (`VIEW-*`, `CARD-*` UI) | After 2 |
 | 5 | PWA: Proyectos tab, project page, counters, star (`PRJ-*` UI) | After 3–4 |
 | 6 | Capture: install, Android share target, offline queue (`CAP-*`) | After 4 |

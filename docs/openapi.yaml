@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Libreta API
-  version: 0.2.0
+  version: 0.3.0
   description: |
     The contract of the Libreta's private API (ADR-0014: the API contract is this file; the behaviour rules it cannot
     express are numbered requirements in the feature specs, e.g. `docs/specs/cards.md`).
@@ -53,7 +53,7 @@ paths:
         "500": { $ref: "#/components/responses/ServerError" }
     post:
       operationId: createCard
-      summary: Writes a card down (rules CARD-25 to CARD-28 in docs/specs/cards.md).
+      summary: Writes a card down (rules CARD-25 to CARD-28 in docs/specs/cards.md; its project, PRJ-23).
       requestBody:
         required: true
         content:
@@ -83,7 +83,7 @@ paths:
   /api/cards/{id}:
     patch:
       operationId: updateCard
-      summary: Changes the fields sent (rules CARD-26 and CARD-29 to CARD-31 in docs/specs/cards.md).
+      summary: Changes the fields sent (rules CARD-26 and CARD-29 to CARD-31 in docs/specs/cards.md; its project, PRJ-23).
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       requestBody:
@@ -104,6 +104,97 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/CardConflict" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /api/projects:
+    get:
+      operationId: listProjects
+      summary: Every project, archived ones included, oldest createdAt first.
+      description: >
+        The tree, inherited colours, the star and the counters are computed by the app from this list and the cards
+        (docs/specs/projects.md).
+      responses:
+        "200":
+          description: All projects.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Project" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    post:
+      operationId: createProject
+      summary: Creates a project (rules PRJ-16 to PRJ-20 in docs/specs/projects.md).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProjectCreate" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Project" }
+        "200":
+          description: The same id and name already existed (a safe retry, PRJ-20); nothing was created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Project" }
+        "400":
+          description: Invalid input, or a parent that is unknown or archived (PRJ-18); nothing was written.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "409":
+          description: >
+            A sibling already has that name (PRJ-19: `Error`), or the id exists with another name (PRJ-20:
+            `ProjectConflict`, with the existing project).
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/Error" }
+                  - { $ref: "#/components/schemas/ProjectConflict" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /api/projects/{id}:
+    patch:
+      operationId: updateProject
+      summary: Changes, moves, archives or restores a project (rules PRJ-17 to PRJ-19, PRJ-21 and PRJ-22).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProjectUpdate" }
+      responses:
+        "200":
+          description: Updated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Project" }
+        "400":
+          description: >
+            Invalid input; a parent that is unknown or archived, the project itself or one of its sub-projects
+            (PRJ-18); or no colour at the top level (PRJ-17). Nothing changed.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: >
+            A sibling already has that name (PRJ-19: `Error`), or a stale version (PRJ-21: `ProjectConflict`, with
+            the current project). Nothing changed.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/Error" }
+                  - { $ref: "#/components/schemas/ProjectConflict" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "500": { $ref: "#/components/responses/ServerError" }
@@ -177,7 +268,7 @@ components:
       description: Invalid input; nothing was written.
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     NotFound:
-      description: Unknown card (or note).
+      description: Unknown card or project (or note).
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     Unauthorized:
       description: Missing, invalid, expired or foreign Access token.
@@ -242,6 +333,7 @@ components:
         text: { type: string, minLength: 1, maxLength: 500, description: Trimmed; links in it are moved to links (CARD-27). }
         note: { type: string, maxLength: 5000, description: Trimmed; "" when there is none. }
         links: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/Link" } }
+        projectId: { oneOf: [{ $ref: "#/components/schemas/Uuid" }, { type: "null" }], description: The card's project, or none (PRJ-23). }
         state: { $ref: "#/components/schemas/CardState" }
         stateSince: { $ref: "#/components/schemas/Instant", description: When it entered its current state (CARD-30). }
         day: { oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }], description: Only in week (CARD-26). }
@@ -251,7 +343,7 @@ components:
         createdAt: { $ref: "#/components/schemas/Instant" }
         updatedAt: { $ref: "#/components/schemas/Instant" }
         version: { type: integer, minimum: 1, description: Starts at 1, +1 on every change (ADR-0005). }
-      required: [id, text, note, links, state, stateSince, day, time, dueDate, position, createdAt, updatedAt, version]
+      required: [id, text, note, links, projectId, state, stateSince, day, time, dueDate, position, createdAt, updatedAt, version]
       additionalProperties: false
 
     CardCreate:
@@ -261,6 +353,7 @@ components:
         text: { type: string, minLength: 1, maxLength: 500 }
         note: { type: string, maxLength: 5000 }
         links: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/LinkInput" } }
+        projectId: { oneOf: [{ $ref: "#/components/schemas/Uuid" }, { type: "null" }], description: An existing project (PRJ-23). }
         state: { type: string, enum: [inbox, week, backlog, reference], default: inbox }
         day: { oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }] }
         time: { oneOf: [{ $ref: "#/components/schemas/Time" }, { type: "null" }] }
@@ -269,13 +362,14 @@ components:
       additionalProperties: false
 
     CardUpdate:
-      description: The version read plus at least one field to change; null clears day, time, dueDate and position.
+      description: The version read plus at least one field to change; null clears projectId, day, time, dueDate and position.
       type: object
       properties:
         version: { type: integer }
         text: { type: string, minLength: 1, maxLength: 500 }
         note: { type: string, maxLength: 5000 }
         links: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/LinkInput" } }
+        projectId: { oneOf: [{ $ref: "#/components/schemas/Uuid" }, { type: "null" }], description: An existing project or null (PRJ-23). }
         state: { $ref: "#/components/schemas/CardState" }
         stateSince: { $ref: "#/components/schemas/Instant", description: Not in the future (CARD-30). }
         day: { oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }] }
@@ -291,6 +385,59 @@ components:
       properties:
         error: { type: string }
         current: { $ref: "#/components/schemas/Card" }
+      required: [error, current]
+      additionalProperties: false
+
+    Color:
+      description: A palette name; the app maps each to a shade readable in light and dark mode.
+      type: string
+      enum: [red, orange, amber, green, teal, cyan, blue, indigo, purple, pink]
+
+    Project:
+      type: object
+      properties:
+        id: { $ref: "#/components/schemas/Uuid" }
+        name: { type: string, minLength: 1, maxLength: 80, description: Trimmed; unique among its siblings, ignoring case (PRJ-19). }
+        description: { type: string, maxLength: 2000, description: Trimmed; "" when there is none. }
+        color: { oneOf: [{ $ref: "#/components/schemas/Color" }, { type: "null" }], description: null = same as the parent; never null at the top level (PRJ-17). }
+        parentId: { oneOf: [{ $ref: "#/components/schemas/Uuid" }, { type: "null" }], description: null = top level. }
+        archivedAt: { oneOf: [{ $ref: "#/components/schemas/Instant" }, { type: "null" }], description: Set when archived, with its sub-projects (PRJ-22); null = active. }
+        createdAt: { $ref: "#/components/schemas/Instant" }
+        updatedAt: { $ref: "#/components/schemas/Instant" }
+        version: { type: integer, minimum: 1, description: Starts at 1, +1 on every change (ADR-0005). }
+      required: [id, name, description, color, parentId, archivedAt, createdAt, updatedAt, version]
+      additionalProperties: false
+
+    ProjectCreate:
+      type: object
+      properties:
+        id: { $ref: "#/components/schemas/Uuid", description: Client-generated, so a retry never duplicates (ADR-0007). }
+        name: { type: string, minLength: 1, maxLength: 80 }
+        description: { type: string, maxLength: 2000 }
+        color: { $ref: "#/components/schemas/Color", description: Optional; a top-level project without one gets one (PRJ-17). }
+        parentId: { oneOf: [{ $ref: "#/components/schemas/Uuid" }, { type: "null" }], description: An active project, or null for the top level. }
+      required: [name]
+      additionalProperties: false
+
+    ProjectUpdate:
+      description: The version read plus at least one field to change.
+      type: object
+      properties:
+        version: { type: integer }
+        name: { type: string, minLength: 1, maxLength: 80 }
+        description: { type: string, maxLength: 2000 }
+        color: { oneOf: [{ $ref: "#/components/schemas/Color" }, { type: "null" }], description: null = same as the parent; refused at the top level. }
+        parentId: { oneOf: [{ $ref: "#/components/schemas/Uuid" }, { type: "null" }], description: Moves the project; null = top level. }
+        archived: { type: boolean, description: true archives the project and its sub-projects; false restores them (PRJ-22). }
+      required: [version]
+      minProperties: 2
+      additionalProperties: false
+
+    ProjectConflict:
+      type: object
+      properties:
+        error: { type: string }
+        current: { $ref: "#/components/schemas/Project" }
       required: [error, current]
       additionalProperties: false
 
