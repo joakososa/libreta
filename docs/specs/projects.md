@@ -29,7 +29,7 @@ of tasks done.
 
 | Id | Requirement |
 | --- | --- |
-| PRJ-01 | A project can be created at the top level ("Nuevo proyecto" in the Proyectos tab) or inside another ("Nuevo subproyecto" on a project's page). Name is required; description and colour are optional. |
+| PRJ-01 | A top-level project is created from the Proyectos tab: there the box at the top says "Nuevo proyecto…" and creates a project with that name (CARD-01). A sub-project is created with "Nuevo subproyecto" on a project's page. Name is required; description and colour are optional and can be set later with "Editar" (PRJ-11). |
 | PRJ-02 | A top-level project always has a colour: when none is chosen, the app picks the palette colour used least by the other top-level projects. |
 | PRJ-03 | A sub-project without its own colour shows its parent's colour (and so on up). Choosing a colour for it overrides that; "Igual que el padre" goes back to inheriting. |
 | PRJ-04 | A project can be moved under another project or to the top level by changing its parent. Moving a project under itself or under one of its own sub-projects is refused. |
@@ -57,11 +57,11 @@ of tasks done.
 | PRJ-11 | A **project's page** shows: its path (each part opens that project), name, description, colour, its sub-projects (as in PRJ-10), and its own cards: first the open ones grouped as "Esta semana", "Pila" and "Inbox", then the done ones **crossed out**, most recently done first. Discarded and reference cards are not listed. Cards of sub-projects are counted in the sub-project rows, not repeated. Name, description, colour and parent are edited from here ("Editar"), with the same no-silent-overwrite rule as cards (CARD-17). |
 | PRJ-12 | "Archivar" on a project's page hides it **and its sub-projects** from the Proyectos tab, the editor's list and the counters; its cards keep their project and its chip. Archived projects are listed, collapsed, under "Archivados" at the bottom of the Proyectos tab, where "Restaurar" brings the project and its sub-projects back. Nothing is deleted. |
 
-## Projects counter in Esta semana and Pila
+## Projects counter in Hoy, Esta semana and Pila
 
 | Id | Requirement |
 | --- | --- |
-| PRJ-13 | In the top right corner of the **Esta semana** and **Pila** tabs, a badge shows how many **top-level** projects have at least one card in that tab: "4 proyectos". In Esta semana it also counts the cards in Hoy (today and overdue), since they are this week's too. A card in a sub-project counts for its top-level project. No badge when there are none. |
+| PRJ-13 | In the top right corner of the **Hoy**, **Esta semana** and **Pila** tabs, a badge shows how many **top-level** projects have at least one card in that tab: "4 proyectos". In Hoy it counts today's and overdue cards; in Esta semana it counts the whole week, Hoy included; in Pila, the Pila. A card in a sub-project counts for its top-level project. No badge when there are none. |
 | PRJ-14 | Tapping the badge (or hovering it with a mouse) opens a list: each of those top-level projects with its colour dot, name and number of cards in that tab, most cards first; a project with sub-projects in that tab can be expanded to show them with their own numbers. A last line "Sin proyecto: N" counts the cards with no project. Tapping outside closes it. |
 
 ## Rules shared with cards
