@@ -14,6 +14,7 @@ const CACHE_KEY = "libreta.cards";
 const PENDING_KEY = "libreta.pending";
 const TAB_KEY = "libreta.tab";
 const PROJECTS_KEY = "libreta.projects";
+const SHARE_KEY = "libreta.lastShare";
 const TZ = "America/Argentina/Buenos_Aires"; // CARD-11: dates follow Argentina time
 const ARCHIVE_SHOWN = 40; // VIEW-12
 const STATE_LABEL = {
@@ -54,6 +55,9 @@ let inline = null; // { id, field } being edited in place
 let drag = null;
 let dirty = false; // a refresh arrived while editing or dragging (VIEW-15)
 let loading = false;
+let netDown = false; // the last request found no network (CAP-07)
+let queuedOffline = false; // something written down is waiting for the network (CAP-06)
+const isOffline = () => !navigator.onLine || netDown;
 const chains = {}; // writes to the same card go one after the other, each with the latest version
 
 // ---------- dates (Argentina time) ----------
@@ -127,8 +131,10 @@ async function api(method, path, body) {
       redirect: "manual", // Access answers an expired session with a redirect to its login page
     });
   } catch {
+    netDown = true;
     throw new Offline();
   }
+  netDown = false;
   if (res.type === "opaqueredirect" || res.status === 401 || res.status === 403) throw new SessionExpired();
   const data = await res.json().catch(() => null);
   return { status: res.status, data };
@@ -303,7 +309,7 @@ function fitChips() {
 
 function daySelect(card, placeholder) {
   const none = card.state === "week" ? "Sin día" : placeholder;
-  return `<select data-act="day" data-id="${esc(card.id)}" aria-label="Día">
+  return `<select data-act="day" data-id="${esc(card.id)}" aria-label="Día"${isOffline() ? " disabled" : ""}>
     <option value="">${esc(none)}</option>
     ${rolling()
       .map((r) => `<option value="${r.iso}" ${card.day === r.iso ? "selected" : ""}>${esc(r.label)}</option>`)
@@ -393,9 +399,10 @@ function cardHtml(card, { group = null, todayList = false } = {}) {
   if (editing === card.id) return `<div class="item" data-item="${id}">${editorHtml(card)}</div>`;
 
   const s = card.state;
+  const off = isOffline() ? " disabled" : ""; // CAP-07: only writing down works without connection
   const check = s === "inbox" || s === "week" || s === "backlog";
   const checkbox = check
-    ? `<input type="checkbox" class="check" data-act="done" data-id="${id}" aria-label="Marcar como hecha">`
+    ? `<input type="checkbox" class="check" data-act="done" data-id="${id}" aria-label="Marcar como hecha"${off}>`
     : "";
   const text =
     inline?.id === card.id && inline.field === "text"
@@ -412,7 +419,7 @@ function cardHtml(card, { group = null, todayList = false } = {}) {
 
   let actions = "";
   const btn = (label, act, extra = "", cls = "") =>
-    `<button type="button" class="${cls}" data-act="${act}" data-id="${id}" ${extra}>${esc(label)}</button>`;
+    `<button type="button" class="${cls}" data-act="${act}" data-id="${id}" ${extra}${off}>${esc(label)}</button>`;
   if (s === "inbox") {
     actions =
       btn("Semana", "to", 'data-to="week"') +
@@ -422,7 +429,7 @@ function cardHtml(card, { group = null, todayList = false } = {}) {
   } else if (s === "week") {
     const timeInput =
       todayList && isToday(card)
-        ? `<input type="time" class="time-in" data-act="time" data-id="${id}" value="${esc(card.time ?? "")}" aria-label="Hora para hoy" title="¿A qué hora lo hacés hoy?">`
+        ? `<input type="time" class="time-in" data-act="time" data-id="${id}" value="${esc(card.time ?? "")}" aria-label="Hora para hoy" title="¿A qué hora lo hacés hoy?"${off}>`
         : "";
     actions = timeInput + daySelect(card, "Sin día") + btn("Volver a la Pila", "to", 'data-to="backlog"');
   } else if (s === "backlog") {
@@ -436,9 +443,10 @@ function cardHtml(card, { group = null, todayList = false } = {}) {
     actions = btn("A la Pila", "to", 'data-to="backlog"');
   }
   actions += btn("Editar", "edit", "", "ghost");
+  if (off) actions += `<span class="offline-note">Sin conexión</span>`;
   actions += `<a class="btn-claude" href="https://claude.ai/new?q=${encodeURIComponent(claudePrompt(card))}" target="_blank" rel="noopener" data-copy="${id}">Trabajar con Claude</a>`;
 
-  const g = group && !query ? esc(group) : "";
+  const g = group && !query && !off ? esc(group) : "";
   const rail = g
     ? `<div class="rail">
         <button type="button" data-act="up" data-id="${id}" aria-label="Subir">${ICON.up}</button>
@@ -446,7 +454,7 @@ function cardHtml(card, { group = null, todayList = false } = {}) {
         <button type="button" data-act="down" data-id="${id}" aria-label="Bajar">${ICON.down}</button>
       </div>`
     : "";
-  const addLink = `<button type="button" class="link-add" data-act="addlink" data-id="${id}">+ link</button>`;
+  const addLink = `<button type="button" class="link-add" data-act="addlink" data-id="${id}"${off}>+ link</button>`;
   return `<div class="item${s === "done" ? " done" : ""}${g ? " sortable" : ""}${check ? " checkable" : ""}" data-item="${id}"${g ? ` data-group="${g}"` : ""}>
     ${rail}${checkbox}${text}${note}${linksBlock(card)}${addLink}${projectChip(card)}
     ${meta.trim() ? `<div class="meta">${meta}</div>` : ""}
@@ -756,6 +764,12 @@ function markEnds() {
 
 /** Sends a change with the card's latest version. Shows it at once; the server's answer replaces it. */
 function write(id, patch) {
+  if (isOffline()) {
+    toast("Sin conexión. Esto se puede hacer cuando vuelva la señal."); // CAP-07
+    render();
+    return Promise.resolve(null);
+  }
+  const prior = find(id);
   const run = async () => {
     const card = find(id);
     if (!card) return null;
@@ -778,7 +792,8 @@ function write(id, patch) {
       }
     } catch (error) {
       handleError(error);
-      await load();
+      if (error instanceof Offline && prior) replace(prior); // CAP-07: nothing half-saved on screen
+      else await load();
     }
     return null;
   };
@@ -899,11 +914,21 @@ async function changeProject(project, patch) {
 // ---------- creating (offline-capable, CAP-06) ----------
 
 async function sendPending() {
+  let sent = 0;
   for (const p of pending()) {
     const body = { id: p.id, text: p.text, state: p.state };
     if (p.day) body.day = p.day;
-    const { status, data } = await api("POST", "/api/cards", body);
+    if (p.links?.length) body.links = p.links;
+    let answer;
+    try {
+      answer = await api("POST", "/api/cards", body);
+    } catch (error) {
+      if (error instanceof Offline) queuedOffline = true;
+      throw error;
+    }
+    const { status, data } = answer;
     if (status === 201 || status === 200) {
+      sent += 1;
       cards = [...cards.filter((c) => c.id !== data.id), data];
     } else if (status >= 400 && status < 500) {
       showNotice(`No se pudo guardar algo que anotaste: ${data?.error ?? status}`);
@@ -913,6 +938,43 @@ async function sendPending() {
     savePending(pending().filter((x) => x.id !== p.id));
     saveCache();
   }
+  if (sent && queuedOffline) {
+    // CAP-06: say how many waited for the connection.
+    toast(sent === 1 ? "Se envió 1 tarjeta anotada sin conexión" : `Se enviaron ${sent} tarjetas anotadas sin conexión`);
+  }
+  if (!pending().length) queuedOffline = false;
+}
+
+// ---------- sharing from other apps (CAP-02 to CAP-04) ----------
+
+/**
+ * Android's share sheet opens "/?title=…&text=…&url=…" (manifest share_target). The shared thing becomes an
+ * Inbox card through the same queue as writing down, so it also works offline (CAP-06).
+ */
+function takeShare() {
+  const q = new URLSearchParams(location.search);
+  if (!["title", "text", "url"].some((k) => q.get(k))) return;
+  history.replaceState(null, "", "/"); // reloading must not share again
+  const title = (q.get("title") ?? "").trim();
+  let text = (q.get("text") ?? "").trim();
+  let url = (q.get("url") ?? "").trim();
+  if (!url) url = text.match(/https?:\/\/\S+/i)?.[0] ?? ""; // many apps send the link inside the text
+  if (url) text = text.split(url).join(" ").replace(/\s+/g, " ").trim();
+  const name = (title || text).slice(0, 500);
+  tab = "inbox";
+  writeLocal(TAB_KEY, tab);
+
+  // CAP-04: the same share again within a minute creates nothing.
+  const key = `${name}\n${url}`;
+  const last = readLocal(SHARE_KEY, null);
+  if (last?.key === key && Date.now() - last.at < 60_000) return toast("Ya estaba en el Inbox");
+  writeLocal(SHARE_KEY, { key, at: Date.now() });
+
+  // Only a link: the server names the card after the site (CARD-27).
+  const entry = { id: crypto.randomUUID(), text: name || url, state: "inbox", day: null, createdAt: new Date().toISOString() };
+  if (name && url) entry.links = [{ url, title: "" }];
+  savePending([...pending(), entry]);
+  toast("Guardado en el Inbox");
 }
 
 $("#add-form").addEventListener("submit", async (event) => {
@@ -1036,6 +1098,7 @@ document.addEventListener("click", (event) => {
   if (!el || el.tagName === "SELECT" || el.tagName === "INPUT") return;
   const act = el.dataset.act;
   const card = find(el.dataset.id);
+  if (isOffline() && ["up", "down", "to", "inline", "edit", "addlink"].includes(act)) return; // CAP-07
 
   if ((act === "up" || act === "down") && card) {
     const item = el.closest(".item[data-group]");
@@ -1273,7 +1336,7 @@ $("#search-input").addEventListener("input", (event) => {
 
 document.addEventListener("pointerdown", (event) => {
   const grip = event.target.closest(".grip");
-  if (!grip || event.button > 0) return;
+  if (!grip || event.button > 0 || isOffline()) return;
   const item = grip.closest(".item[data-group]");
   if (!item) return;
   event.preventDefault();
@@ -1333,13 +1396,18 @@ $("#today").textContent = new Intl.DateTimeFormat("es-AR", { timeZone: TZ, weekd
 tab = TABS.includes(readLocal(TAB_KEY, "inbox")) ? readLocal(TAB_KEY, "inbox") : "inbox";
 cards = readLocal(CACHE_KEY, []);
 projects = readLocal(PROJECTS_KEY, []);
+takeShare();
 draw();
 load();
 
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") load();
 });
-window.addEventListener("online", load);
+window.addEventListener("online", () => {
+  netDown = false;
+  load();
+});
+window.addEventListener("offline", render);
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch((error) => console.warn("Service worker:", error));
