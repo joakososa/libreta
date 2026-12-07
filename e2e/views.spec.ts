@@ -34,7 +34,7 @@ test.describe("layout", () => {
     await expect(page.getByLabel("Anotar algo")).toBeVisible();
     await expect(page.getByLabel("Buscar")).toBeVisible();
     const names = (await page.getByRole("tab").allTextContents()).map((t) => t.replace(/\d+$/, ""));
-    expect(names).toEqual(["Inbox", "Hoy", "Esta semana", "Pila", "Referencias", "Archivo"]);
+    expect(names).toEqual(["Inbox", "Hoy", "Esta semana", "Pila", "Proyectos", "Referencias", "Archivo"]);
   });
 
   test("VIEW-02 Inbox, Hoy, Esta semana and Pila show how many cards they hold", async ({ page }) => {
