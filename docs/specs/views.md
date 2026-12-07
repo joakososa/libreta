@@ -38,3 +38,5 @@ them, in the order given for each tab.
 | --- | --- |
 | VIEW-14 | Opening the app shows at once the cards seen last time (kept on the device) and then refreshes them from the server. It refreshes again whenever the app comes back to the front. It is not live: something Claude changes appears when you come back to the app (ADR-0009). |
 | VIEW-15 | While a card is being edited or dragged, a refresh does not interrupt it; the list updates when the edit or the drag ends. |
+| VIEW-16 | When the Access session expires, the app says "Tu sesión venció" and offers "Entrar de nuevo", which goes through the Access login (from the template's PWA spec). |
+| VIEW-17 | The service worker never stores `/api/*` responses: private data is never kept in the app's cache (from the template's PWA spec). |

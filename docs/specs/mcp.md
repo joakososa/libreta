@@ -41,5 +41,5 @@ After deploying and enabling Managed OAuth on the Access application:
 1. In claude.ai: Settings → Connectors → Add custom connector → `https://ping.joakososa.dev/mcp` → Connect →
    Access login → the two tools appear. Repeat from the Android app.
 2. A note added from a chat appears in the PWA, and `audit_log` shows actor `mcp`.
-3. The PWA still works and, after its session expires, shows "Entrar de nuevo" (PWA-08).
+3. The PWA still works and, after its session expires, shows "Entrar de nuevo" (VIEW-16).
 4. Disconnecting the connector in Claude stops access; revoking tokens in Access forces Connect again.

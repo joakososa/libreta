@@ -25,3 +25,35 @@ contract says.
 | Contract: `listCards` | `listCards lists every card in any state, oldest first` | The app gets everything it needs (Archivo and search included) in one call |
 | Contract: `updateCard` | `updateCard null clears the due date and the position`, `updateCard answers 404 for an unknown card`, `updateCard refuses an invalid update with 400: %s` (6 cases, version unchanged), `updateCard refuses an update with 400: %s` (5 cases: no version, nothing to change, a fixed field) | Bad input never reaches the database; `id` and `createdAt` cannot be rewritten |
 | Contract: `createCard` | `createCard refuses an invalid creation with 400: %s` (21 cases) | Ids, lengths, links, states, real dates, times and positions are checked before writing |
+
+## The app: `e2e/cards.spec.ts`
+
+Browser tests (Playwright, ADR-0011) against the test-only Worker that plays Access (`e2e/worker.ts`). All data is
+invented.
+
+| Requirement | Test | What it proves |
+| --- | --- | --- |
+| CARD-01: the box writes where the open tab says | `CARD-01 the box creates the card where the open tab says` | Inbox → inbox, Hoy → this week today, Esta semana → this week without a day, Pila → backlog, Referencias → reference, each with a message; in Archivo the box is off |
+| CARD-02: a link in the text becomes the card's link | `CARD-02 a link in the text becomes the card's link` | Pasting a link gives a clean card with the link under it |
+| CARD-03: empty text creates nothing | `CARD-03 empty text creates nothing` | Spaces only do not create a card |
+| CARD-04: Inbox actions | `CARD-04 an Inbox card can be marked done or moved to Semana, Pila, Referencia, Descartar` | Every Inbox move works from the card |
+| CARD-05: this-week actions | `CARD-05 a this-week card has a day selector and 'Volver a la Pila', which clears its day and time` | Back to the Pila leaves no day or time behind |
+| CARD-06: Pila actions | `CARD-06 a Pila card goes to this week with a day, without a day, or is discarded` | The three ways out of the Pila |
+| CARD-07: references and archived cards | `CARD-07 a reference has 'A la Pila' and 'Descartar'; an archived card has 'A la Pila'` | A finished or discarded card can come back |
+| CARD-08: marking done and undo | `CARD-08 ticking marks done; 'Deshacer' puts the card back exactly as it was`, `CARD-08 an Inbox card can be marked done directly` | Undo restores state, days in stage, day, time and position; Inbox cards can be ticked too |
+| CARD-09: nothing is deleted | `CARD-09 nothing is deleted: there is no 'Borrar', and a discarded card waits in Archivo` | There is no delete anywhere |
+| CARD-10: every move says where the card went | `CARD-10 every move says where the card went` | A card never vanishes without a message |
+| CARD-11: day selector | `CARD-11 the day selector offers the next 7 days and 'Sin día'; today sends the card to Hoy` | Days are counted in Argentina time |
+| CARD-12: days in stage | `CARD-12 active cards show their whole days in the state; references do not` | The chip counts whole days since the last state change |
+| CARD-13: editing keeps the count | `CARD-13 editing a card does not restart its days in stage` | Only a state change restarts the count |
+| CARD-14: imported cards start at 0 days | Not covered here | Belongs to the import (plan PR 8) |
+| CARD-15: inline edit | `CARD-15 text and note are edited in place: Enter saves, Escape cancels` | Quick edits without opening the editor |
+| CARD-16: full editor | `CARD-16 the full editor changes text, note, state, day, time, due date and links at once`, `CARD-16 '+ link' opens the editor on the link field; 'Cancelar' discards` | One save sends every change; cancel sends nothing |
+| CARD-17: no overwrite | `CARD-17 a card changed elsewhere is not overwritten; the current version is shown` | A stale write (409, ADR-0005) shows the server's card and a message |
+| CARD-18: links summary | `CARD-18 one link shows its title or site; two or more show 'N links'` | Links stay compact |
+| CARD-19: search | `CARD-19 search finds any card by text, note or link, ignoring case and accents` | "codigo" finds "Código", in any state |
+| CARD-20: work with Claude | `CARD-20 'Trabajar con Claude' opens claude.ai with a prompt naming the card` | The prompt carries the card's id, text, note and links and points Claude to the connector |
+| CARD-21: manual order | `CARD-21 ▲▼ and dragging reorder a section, and the order is saved` | Buttons and drag reorder; the order survives a reload |
+| CARD-22: time for today | `CARD-22 in Hoy a time puts the card first; the time shows as a chip outside Hoy` | Timed cards lead Hoy |
+| CARD-23: due date chip | `CARD-23 a due date shows as a chip, red when 3 days or less remain or it passed` | Close or past due dates stand out |
+| CARD-24: yellow box | `CARD-24 a card due within 7 days and without a day appears in the yellow box until it gets one` | Choosing a day there takes it out of the box |
