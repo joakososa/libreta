@@ -114,8 +114,8 @@ the PR that removes their last user removes them.
 | 2 | Cards API: OpenAPI contract (ADR-0014), server rules `CARD-25` to `CARD-32`, migration, API, audit | Done (2026-12-07, #2) |
 | 3 | Projects API: contract, server rules `PRJ-16` to `PRJ-24`, migration, API, `projectId` on cards | Done (2026-12-07, #3) |
 | 4 | PWA: tabs, cards and editor (`VIEW-*`, `CARD-*` UI) | Done (2026-12-07, #4) |
-| 5 | PWA: Proyectos tab, project page, counters, star (`PRJ-*` UI) | Open |
-| 6 | Capture: install, Android share target, offline queue (`CAP-*`) | After 4 |
+| 5 | PWA: Proyectos tab, project page, counters, star (`PRJ-*` UI) | Done (2026-12-07, #5) |
+| 6 | Capture: install, Android share target, offline queue for cards and projects (`CAP-*`) | Open |
 | 7 | MCP connector tools for cards and projects (spec + code) | After 3 |
 | 8 | Import from the artifact (spec + script; mapping kept in the private context repo) | After 3 |
 | 9 | Setup in Cloudflare (Joaquin, README) + first deploy + import + a week side by side | After 6–8 |

@@ -14,6 +14,8 @@ const CACHE_KEY = "libreta.cards";
 const PENDING_KEY = "libreta.pending";
 const TAB_KEY = "libreta.tab";
 const PROJECTS_KEY = "libreta.projects";
+const PENDING_PROJECTS_KEY = "libreta.pendingProjects"; // projects created offline (CAP-08)
+const SHARE_KEY = "libreta.lastShare";
 const TZ = "America/Argentina/Buenos_Aires"; // CARD-11: dates follow Argentina time
 const ARCHIVE_SHOWN = 40; // VIEW-12
 const STATE_LABEL = {
@@ -54,6 +56,9 @@ let inline = null; // { id, field } being edited in place
 let drag = null;
 let dirty = false; // a refresh arrived while editing or dragging (VIEW-15)
 let loading = false;
+let netDown = false; // the last request found no network (CAP-07)
+let queuedOffline = false; // something written down is waiting for the network (CAP-06)
+const isOffline = () => !navigator.onLine || netDown;
 const chains = {}; // writes to the same card go one after the other, each with the latest version
 
 // ---------- dates (Argentina time) ----------
@@ -108,6 +113,8 @@ function writeLocal(key, value) {
 
 const pending = () => readLocal(PENDING_KEY, []);
 const savePending = (value) => writeLocal(PENDING_KEY, value);
+const pendingProjects = () => readLocal(PENDING_PROJECTS_KEY, []);
+const savePendingProjects = (value) => writeLocal(PENDING_PROJECTS_KEY, value);
 const saveCache = () => writeLocal(CACHE_KEY, cards);
 const saveProjects = () => writeLocal(PROJECTS_KEY, projects);
 
@@ -127,8 +134,10 @@ async function api(method, path, body) {
       redirect: "manual", // Access answers an expired session with a redirect to its login page
     });
   } catch {
+    netDown = true;
     throw new Offline();
   }
+  netDown = false;
   if (res.type === "opaqueredirect" || res.status === 401 || res.status === 403) throw new SessionExpired();
   const data = await res.json().catch(() => null);
   return { status: res.status, data };
@@ -223,7 +232,14 @@ const topOf = (p) => lineage(p)[0];
 const colorOf = (p) => [...lineage(p)].reverse().find((x) => x.color)?.color ?? null;
 /** Archived, or inside an archived project (PRJ-12). */
 const hiddenProject = (p) => lineage(p).some((x) => x.archivedAt);
-const childrenOf = (id) => projects.filter((p) => p.parentId === id && !p.archivedAt).sort(byName);
+/** Active projects right below `id`, plus the ones created offline and not sent yet (CAP-08). */
+const childrenOf = (id) =>
+  [
+    ...projects.filter((p) => p.parentId === id && !p.archivedAt),
+    ...pendingProjects()
+      .filter((p) => (p.parentId ?? null) === id && !findProject(p.id))
+      .map((p) => ({ ...p, description: "", color: null, archivedAt: null, pending: true })),
+  ].sort(byName);
 
 /** The project and everything below it, archived or not. */
 function subtree(id) {
@@ -262,6 +278,10 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 /** A row of the projects tree (PRJ-10): colour, name, star, open tasks; tapping it opens the project. */
 function projectRow(p, depth) {
+  if (p.pending) {
+    // CAP-08: shown at once, but it cannot be opened until the server has it.
+    return `<div class="prow pending" data-depth="${depth}" style="--depth: ${depth}">${dot(p)}<span class="pname">${esc(p.name)}</span><span class="chip">Pendiente de envío</span></div>`;
+  }
   const open = openCount(p);
   return `<button type="button" class="prow" data-project="${esc(p.id)}" data-depth="${depth}" style="--depth: ${depth}">
     ${dot(p)}<span class="pname">${esc(p.name)}</span>
@@ -273,7 +293,7 @@ function projectRow(p, depth) {
 /** PRJ-06: active projects as a tree, plus the card's own project if it is archived. */
 function projectOptions(selectedId) {
   const own = findProject(selectedId);
-  const list = tree().map(({ project }) => project);
+  const list = tree().map(({ project }) => project).filter((p) => !p.pending);
   const extra = own && hiddenProject(own) ? [own] : [];
   return (
     `<option value="">Sin proyecto</option>` +
@@ -303,7 +323,7 @@ function fitChips() {
 
 function daySelect(card, placeholder) {
   const none = card.state === "week" ? "Sin día" : placeholder;
-  return `<select data-act="day" data-id="${esc(card.id)}" aria-label="Día">
+  return `<select data-act="day" data-id="${esc(card.id)}" aria-label="Día"${isOffline() ? " disabled" : ""}>
     <option value="">${esc(none)}</option>
     ${rolling()
       .map((r) => `<option value="${r.iso}" ${card.day === r.iso ? "selected" : ""}>${esc(r.label)}</option>`)
@@ -393,9 +413,10 @@ function cardHtml(card, { group = null, todayList = false } = {}) {
   if (editing === card.id) return `<div class="item" data-item="${id}">${editorHtml(card)}</div>`;
 
   const s = card.state;
+  const off = isOffline() ? " disabled" : ""; // CAP-07: only writing down works without connection
   const check = s === "inbox" || s === "week" || s === "backlog";
   const checkbox = check
-    ? `<input type="checkbox" class="check" data-act="done" data-id="${id}" aria-label="Marcar como hecha">`
+    ? `<input type="checkbox" class="check" data-act="done" data-id="${id}" aria-label="Marcar como hecha"${off}>`
     : "";
   const text =
     inline?.id === card.id && inline.field === "text"
@@ -412,7 +433,7 @@ function cardHtml(card, { group = null, todayList = false } = {}) {
 
   let actions = "";
   const btn = (label, act, extra = "", cls = "") =>
-    `<button type="button" class="${cls}" data-act="${act}" data-id="${id}" ${extra}>${esc(label)}</button>`;
+    `<button type="button" class="${cls}" data-act="${act}" data-id="${id}" ${extra}${off}>${esc(label)}</button>`;
   if (s === "inbox") {
     actions =
       btn("Semana", "to", 'data-to="week"') +
@@ -422,7 +443,7 @@ function cardHtml(card, { group = null, todayList = false } = {}) {
   } else if (s === "week") {
     const timeInput =
       todayList && isToday(card)
-        ? `<input type="time" class="time-in" data-act="time" data-id="${id}" value="${esc(card.time ?? "")}" aria-label="Hora para hoy" title="¿A qué hora lo hacés hoy?">`
+        ? `<input type="time" class="time-in" data-act="time" data-id="${id}" value="${esc(card.time ?? "")}" aria-label="Hora para hoy" title="¿A qué hora lo hacés hoy?"${off}>`
         : "";
     actions = timeInput + daySelect(card, "Sin día") + btn("Volver a la Pila", "to", 'data-to="backlog"');
   } else if (s === "backlog") {
@@ -436,9 +457,10 @@ function cardHtml(card, { group = null, todayList = false } = {}) {
     actions = btn("A la Pila", "to", 'data-to="backlog"');
   }
   actions += btn("Editar", "edit", "", "ghost");
+  if (off) actions += `<span class="offline-note">Sin conexión</span>`;
   actions += `<a class="btn-claude" href="https://claude.ai/new?q=${encodeURIComponent(claudePrompt(card))}" target="_blank" rel="noopener" data-copy="${id}">Trabajar con Claude</a>`;
 
-  const g = group && !query ? esc(group) : "";
+  const g = group && !query && !off ? esc(group) : "";
   const rail = g
     ? `<div class="rail">
         <button type="button" data-act="up" data-id="${id}" aria-label="Subir">${ICON.up}</button>
@@ -446,7 +468,7 @@ function cardHtml(card, { group = null, todayList = false } = {}) {
         <button type="button" data-act="down" data-id="${id}" aria-label="Bajar">${ICON.down}</button>
       </div>`
     : "";
-  const addLink = `<button type="button" class="link-add" data-act="addlink" data-id="${id}">+ link</button>`;
+  const addLink = `<button type="button" class="link-add" data-act="addlink" data-id="${id}"${off}>+ link</button>`;
   return `<div class="item${s === "done" ? " done" : ""}${g ? " sortable" : ""}${check ? " checkable" : ""}" data-item="${id}"${g ? ` data-group="${g}"` : ""}>
     ${rail}${checkbox}${text}${note}${linksBlock(card)}${addLink}${projectChip(card)}
     ${meta.trim() ? `<div class="meta">${meta}</div>` : ""}
@@ -550,7 +572,7 @@ function projectFormHtml(p) {
     .join("");
   const below = subtree(p.id);
   const parents = tree()
-    .filter(({ project }) => !below.has(project.id))
+    .filter(({ project }) => !below.has(project.id) && !project.pending)
     .map(({ project }) => `<option value="${esc(project.id)}" ${project.id === p.parentId ? "selected" : ""}>${esc(pathOf(project).join(" › "))}</option>`)
     .join("");
   return `<form class="editor" data-pform="${esc(p.id)}">
@@ -756,6 +778,12 @@ function markEnds() {
 
 /** Sends a change with the card's latest version. Shows it at once; the server's answer replaces it. */
 function write(id, patch) {
+  if (isOffline()) {
+    toast("Sin conexión. Esto se puede hacer cuando vuelva la señal."); // CAP-07
+    render();
+    return Promise.resolve(null);
+  }
+  const prior = find(id);
   const run = async () => {
     const card = find(id);
     if (!card) return null;
@@ -778,7 +806,8 @@ function write(id, patch) {
       }
     } catch (error) {
       handleError(error);
-      await load();
+      if (error instanceof Offline && prior) replace(prior); // CAP-07: nothing half-saved on screen
+      else await load();
     }
     return null;
   };
@@ -841,7 +870,7 @@ function saveOrder(ids) {
   });
 }
 
-// ---------- writing projects (PRJ-*): online only, the server answers before the screen changes ----------
+// ---------- writing projects (PRJ-*): the server answers before the screen changes; creating also works offline ----------
 
 const NAME_TAKEN = "Ya hay un proyecto con ese nombre ahí."; // PRJ-05
 
@@ -850,10 +879,24 @@ function putProject(project) {
   saveProjects();
 }
 
+/** CAP-08: without connection the new project waits on the device, like a card written down. */
+function queueProject(entry) {
+  savePendingProjects([...pendingProjects(), entry]);
+  queuedOffline = true;
+  toast("Sin conexión. Se crea cuando vuelva la señal.");
+  return entry;
+}
+
 async function createProject(name, parentId = null) {
   if (name.length > 80) return toast("El nombre puede tener hasta 80 caracteres."), null;
+  // PRJ-05: a sibling's name (archived and pending ones included) is refused before sending anything.
+  const siblings = [...projects, ...pendingProjects()].filter((p) => (p.parentId ?? null) === parentId);
+  if (siblings.some((p) => p.name.toLowerCase() === name.toLowerCase())) return toast(NAME_TAKEN), null;
+  // ADR-0007: the id makes a retry of this creation create nothing new.
+  const entry = { id: crypto.randomUUID(), name, parentId, createdAt: new Date().toISOString() };
+  if (isOffline()) return queueProject(entry);
   try {
-    const body = { id: crypto.randomUUID(), name }; // ADR-0007: a retry of this request creates nothing new
+    const body = { id: entry.id, name };
     if (parentId) body.parentId = parentId;
     const { status, data } = await api("POST", "/api/projects", body);
     if (status === 201 || status === 200) {
@@ -863,6 +906,7 @@ async function createProject(name, parentId = null) {
     }
     toast(status === 409 ? NAME_TAKEN : `No se pudo crear: ${data?.error ?? status}`);
   } catch (error) {
+    if (error instanceof Offline) return queueProject(entry);
     handleError(error);
   }
   return null;
@@ -896,23 +940,104 @@ async function changeProject(project, patch) {
   return "failed";
 }
 
-// ---------- creating (offline-capable, CAP-06) ----------
+// ---------- creating (offline-capable, CAP-06 and CAP-08) ----------
 
+/** CAP-06/CAP-08: "Se enviaron 2 tarjetas anotadas y 1 proyecto creado sin conexión". */
+function sentMessage(cardCount, projectCount) {
+  const parts = [];
+  if (cardCount) parts.push(cardCount === 1 ? "1 tarjeta anotada" : `${cardCount} tarjetas anotadas`);
+  if (projectCount) parts.push(projectCount === 1 ? "1 proyecto creado" : `${projectCount} proyectos creados`);
+  return `Se ${cardCount + projectCount === 1 ? "envió" : "enviaron"} ${parts.join(" y ")} sin conexión`;
+}
+
+/** Sends a request of the queue; losing the network again keeps everything queued. */
+async function sendQueued(path, body) {
+  try {
+    return await api("POST", path, body);
+  } catch (error) {
+    if (error instanceof Offline) queuedOffline = true;
+    throw error;
+  }
+}
+
+/**
+ * Sends what waits on the device: projects first, then cards (CAP-06, CAP-08). Answers true when it left a notice
+ * on screen (something could not be created), so that the caller does not clear it.
+ */
 async function sendPending() {
+  let warned = false;
+  let sentProjects = 0;
+  for (const p of pendingProjects()) {
+    const body = { id: p.id, name: p.name };
+    if (p.parentId) body.parentId = p.parentId;
+    const { status, data } = await sendQueued("/api/projects", body);
+    if (status === 201 || status === 200) {
+      sentProjects += 1;
+      putProject(data);
+    } else if (status >= 400 && status < 500) {
+      // CAP-08: e.g. a sibling took the name meanwhile (409 without `current`, PRJ-19). Nothing is created.
+      const why = status === 409 && !data?.current ? "ya hay uno con ese nombre ahí." : data?.error ?? status;
+      showNotice(`No se creó el proyecto «${p.name}»: ${why}`);
+      warned = true;
+    } else {
+      return warned; // server problem: keep it queued
+    }
+    savePendingProjects(pendingProjects().filter((x) => x.id !== p.id));
+  }
+  let sent = 0;
   for (const p of pending()) {
     const body = { id: p.id, text: p.text, state: p.state };
     if (p.day) body.day = p.day;
-    const { status, data } = await api("POST", "/api/cards", body);
+    if (p.links?.length) body.links = p.links;
+    const { status, data } = await sendQueued("/api/cards", body);
     if (status === 201 || status === 200) {
+      sent += 1;
       cards = [...cards.filter((c) => c.id !== data.id), data];
     } else if (status >= 400 && status < 500) {
       showNotice(`No se pudo guardar algo que anotaste: ${data?.error ?? status}`);
+      warned = true;
     } else {
-      return; // server problem: keep it queued
+      return warned; // server problem: keep it queued
     }
     savePending(pending().filter((x) => x.id !== p.id));
     saveCache();
   }
+  // CAP-06/CAP-08: say how many waited for the connection.
+  if ((sent || sentProjects) && queuedOffline) toast(sentMessage(sent, sentProjects));
+  if (!pending().length && !pendingProjects().length) queuedOffline = false;
+  return warned;
+}
+
+// ---------- sharing from other apps (CAP-02 to CAP-04) ----------
+
+/**
+ * Android's share sheet opens "/?title=…&text=…&url=…" (manifest share_target). The shared thing becomes an
+ * Inbox card through the same queue as writing down, so it also works offline (CAP-06).
+ */
+function takeShare() {
+  const q = new URLSearchParams(location.search);
+  if (!["title", "text", "url"].some((k) => q.get(k))) return;
+  history.replaceState(null, "", "/"); // reloading must not share again
+  const title = (q.get("title") ?? "").trim();
+  let text = (q.get("text") ?? "").trim();
+  let url = (q.get("url") ?? "").trim();
+  if (!url) url = text.match(/https?:\/\/\S+/i)?.[0] ?? ""; // many apps send the link inside the text
+  if (url) text = text.split(url).join(" ").replace(/\s+/g, " ").trim();
+  const name = (title || text).slice(0, 500);
+  tab = "inbox";
+  writeLocal(TAB_KEY, tab);
+
+  // CAP-04: the same share again within a minute creates nothing.
+  const key = `${name}\n${url}`;
+  const last = readLocal(SHARE_KEY, null);
+  if (last?.key === key && Date.now() - last.at < 60_000) return toast("Ya estaba en el Inbox");
+  writeLocal(SHARE_KEY, { key, at: Date.now() });
+
+  // Only a link: the server names the card after the site (CARD-27).
+  const entry = { id: crypto.randomUUID(), text: name || url, state: "inbox", day: null, createdAt: new Date().toISOString() };
+  if (name && url) entry.links = [{ url, title: "" }];
+  savePending([...pending(), entry]);
+  toast("Guardado en el Inbox");
 }
 
 $("#add-form").addEventListener("submit", async (event) => {
@@ -933,8 +1058,7 @@ $("#add-form").addEventListener("submit", async (event) => {
   render();
   toast(`Anotado en ${ADD_TO[tab]}`); // CARD-01
   try {
-    await sendPending();
-    clearNotice();
+    if (!(await sendPending())) clearNotice();
   } catch (error) {
     handleError(error);
   }
@@ -947,7 +1071,7 @@ async function load() {
   if (loading) return;
   loading = true;
   try {
-    await sendPending();
+    const warned = await sendPending();
     const [cardList, projectList] = await Promise.all([api("GET", "/api/cards"), api("GET", "/api/projects")]);
     if (cardList.status === 200) {
       cards = cardList.data;
@@ -958,7 +1082,7 @@ async function load() {
       saveProjects();
     }
     if (cardList.status === 200 && projectList.status === 200) {
-      clearNotice();
+      if (!warned) clearNotice();
       document.body.dataset.synced = "1";
     }
   } catch (error) {
@@ -1036,6 +1160,7 @@ document.addEventListener("click", (event) => {
   if (!el || el.tagName === "SELECT" || el.tagName === "INPUT") return;
   const act = el.dataset.act;
   const card = find(el.dataset.id);
+  if (isOffline() && ["up", "down", "to", "inline", "edit", "addlink"].includes(act)) return; // CAP-07
 
   if ((act === "up" || act === "down") && card) {
     const item = el.closest(".item[data-group]");
@@ -1273,7 +1398,7 @@ $("#search-input").addEventListener("input", (event) => {
 
 document.addEventListener("pointerdown", (event) => {
   const grip = event.target.closest(".grip");
-  if (!grip || event.button > 0) return;
+  if (!grip || event.button > 0 || isOffline()) return;
   const item = grip.closest(".item[data-group]");
   if (!item) return;
   event.preventDefault();
@@ -1333,13 +1458,18 @@ $("#today").textContent = new Intl.DateTimeFormat("es-AR", { timeZone: TZ, weekd
 tab = TABS.includes(readLocal(TAB_KEY, "inbox")) ? readLocal(TAB_KEY, "inbox") : "inbox";
 cards = readLocal(CACHE_KEY, []);
 projects = readLocal(PROJECTS_KEY, []);
+takeShare();
 draw();
 load();
 
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") load();
 });
-window.addEventListener("online", load);
+window.addEventListener("online", () => {
+  netDown = false;
+  load();
+});
+window.addEventListener("offline", render);
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch((error) => console.warn("Service worker:", error));
