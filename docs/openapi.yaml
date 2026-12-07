@@ -1,0 +1,314 @@
+openapi: 3.1.0
+info:
+  title: Libreta API
+  version: 0.2.0
+  description: |
+    The contract of the Libreta's private API (ADR-0014: the API contract is this file; the behaviour rules it cannot
+    express are numbered requirements in the feature specs, e.g. `docs/specs/cards.md`).
+
+    - Behind Cloudflare Access: every request needs the Access session (the browser sends it; Access adds
+      `Cf-Access-Jwt-Assertion`). The Worker re-checks it (ADR-0004; Access gate spec, `docs/specs/access.md`).
+    - JSON in and out. Names are in English (ADR-0010).
+    - Every response has `Cache-Control: no-store` (ACC-09).
+    - Any method or path not listed here answers `404 Error`. In particular there is no `DELETE` (ADR-0006).
+    - Writes carry the `version` they read and are refused with `409` when it is stale (ADR-0005).
+    - Every test call to `/api` is validated against this file (`test/helpers.ts`), so it cannot drift from the code.
+servers:
+  - url: https://libreta.joakososa.dev
+
+paths:
+  /api/me:
+    get:
+      operationId: getMe
+      summary: Who is logged in (checks the Access gate).
+      responses:
+        "200":
+          description: The allowed email.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  email: { type: string }
+                required: [email]
+                additionalProperties: false
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /api/cards:
+    get:
+      operationId: listCards
+      summary: Every card, in any state, oldest createdAt first.
+      responses:
+        "200":
+          description: All cards.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Card" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    post:
+      operationId: createCard
+      summary: Writes a card down (rules CARD-25 to CARD-28 in docs/specs/cards.md).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CardCreate" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Card" }
+        "200":
+          description: The same id and text already existed (a safe retry, CARD-28); nothing was created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Card" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409":
+          description: The id exists with another text (CARD-28).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CardConflict" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /api/cards/{id}:
+    patch:
+      operationId: updateCard
+      summary: Changes the fields sent (rules CARD-26 and CARD-29 to CARD-31 in docs/specs/cards.md).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CardUpdate" }
+      responses:
+        "200":
+          description: Updated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Card" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: Stale version (CARD-29); nothing changed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CardConflict" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  # The template's notes API: removed by plan PR 7b once nothing uses it.
+  /api/notes:
+    get:
+      operationId: listNotes
+      summary: (Template) visible notes, newest first.
+      responses:
+        "200":
+          description: Notes.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Note" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    post:
+      operationId: createNote
+      summary: (Template) creates a note; the same id and text is a safe retry.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                id: { type: string, format: uuid }
+                text: { type: string, minLength: 1, maxLength: 2000 }
+              required: [text]
+      responses:
+        "201": { description: Created., content: { application/json: { schema: { $ref: "#/components/schemas/Note" } } } }
+        "200": { description: Already existed., content: { application/json: { schema: { $ref: "#/components/schemas/Note" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { description: The id exists with another text., content: { application/json: { schema: { $ref: "#/components/schemas/NoteConflict" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/ServerError" }
+  /api/notes/{id}:
+    patch:
+      operationId: updateNote
+      summary: (Template) changes the text or soft-deletes a note.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                version: { type: integer }
+                text: { type: string }
+                delete: { const: true }
+              required: [version]
+      responses:
+        "200": { description: Updated., content: { application/json: { schema: { $ref: "#/components/schemas/Note" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: Stale version., content: { application/json: { schema: { $ref: "#/components/schemas/NoteConflict" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+components:
+  responses:
+    BadRequest:
+      description: Invalid input; nothing was written.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    NotFound:
+      description: Unknown card (or note).
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Unauthorized:
+      description: Missing, invalid, expired or foreign Access token.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Forbidden:
+      description: Valid token for an email that is not allowed.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    ServerError:
+      description: Access not configured on the Worker (fail closed) or an unexpected error.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+
+  schemas:
+    Error:
+      type: object
+      properties:
+        error: { type: string }
+      required: [error]
+      additionalProperties: false
+
+    Uuid:
+      type: string
+      pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    Instant:
+      description: ISO 8601 time in UTC, e.g. 2026-12-07T15:04:05.000Z.
+      type: string
+      format: date-time
+    Date:
+      description: A real calendar date, YYYY-MM-DD (2026-02-30 is refused).
+      type: string
+      pattern: "^\\d{4}-\\d{2}-\\d{2}$"
+    Time:
+      description: HH:MM, 00:00 to 23:59.
+      type: string
+      pattern: "^([01]\\d|2[0-3]):[0-5]\\d$"
+
+    CardState:
+      description: >
+        inbox = ideas not refined yet; week = this week (with a day: planned for that day); backlog = the Pila;
+        reference = kept to consult; done; discarded (nothing is deleted, CARD-09).
+      type: string
+      enum: [inbox, week, backlog, reference, done, discarded]
+
+    Link:
+      type: object
+      properties:
+        url: { type: string, pattern: "^https?://", maxLength: 2000 }
+        title: { type: string, maxLength: 200, description: '"" when there is none.' }
+      required: [url, title]
+      additionalProperties: false
+    LinkInput:
+      type: object
+      properties:
+        url: { type: string, pattern: "^https?://", maxLength: 2000 }
+        title: { type: string, maxLength: 200 }
+      required: [url]
+      additionalProperties: false
+
+    Card:
+      type: object
+      properties:
+        id: { $ref: "#/components/schemas/Uuid" }
+        text: { type: string, minLength: 1, maxLength: 500, description: Trimmed; links in it are moved to links (CARD-27). }
+        note: { type: string, maxLength: 5000, description: Trimmed; "" when there is none. }
+        links: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/Link" } }
+        state: { $ref: "#/components/schemas/CardState" }
+        stateSince: { $ref: "#/components/schemas/Instant", description: When it entered its current state (CARD-30). }
+        day: { oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }], description: Only in week (CARD-26). }
+        time: { oneOf: [{ $ref: "#/components/schemas/Time" }, { type: "null" }], description: Only in week (CARD-26). }
+        dueDate: { oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }] }
+        position: { type: [integer, "null"], minimum: 0, description: Place in a manually ordered section; null = after the ordered ones (CARD-31). }
+        createdAt: { $ref: "#/components/schemas/Instant" }
+        updatedAt: { $ref: "#/components/schemas/Instant" }
+        version: { type: integer, minimum: 1, description: Starts at 1, +1 on every change (ADR-0005). }
+      required: [id, text, note, links, state, stateSince, day, time, dueDate, position, createdAt, updatedAt, version]
+      additionalProperties: false
+
+    CardCreate:
+      type: object
+      properties:
+        id: { $ref: "#/components/schemas/Uuid", description: Client-generated, so a retry never duplicates (ADR-0007). }
+        text: { type: string, minLength: 1, maxLength: 500 }
+        note: { type: string, maxLength: 5000 }
+        links: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/LinkInput" } }
+        state: { type: string, enum: [inbox, week, backlog, reference], default: inbox }
+        day: { oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }] }
+        time: { oneOf: [{ $ref: "#/components/schemas/Time" }, { type: "null" }] }
+        dueDate: { oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }] }
+      required: [text]
+      additionalProperties: false
+
+    CardUpdate:
+      description: The version read plus at least one field to change; null clears day, time, dueDate and position.
+      type: object
+      properties:
+        version: { type: integer }
+        text: { type: string, minLength: 1, maxLength: 500 }
+        note: { type: string, maxLength: 5000 }
+        links: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/LinkInput" } }
+        state: { $ref: "#/components/schemas/CardState" }
+        stateSince: { $ref: "#/components/schemas/Instant", description: Not in the future (CARD-30). }
+        day: { oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }] }
+        time: { oneOf: [{ $ref: "#/components/schemas/Time" }, { type: "null" }] }
+        dueDate: { oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }] }
+        position: { type: [integer, "null"], minimum: 0 }
+      required: [version]
+      minProperties: 2
+      additionalProperties: false
+
+    CardConflict:
+      type: object
+      properties:
+        error: { type: string }
+        current: { $ref: "#/components/schemas/Card" }
+      required: [error, current]
+      additionalProperties: false
+
+    Note:
+      type: object
+      properties:
+        id: { $ref: "#/components/schemas/Uuid" }
+        text: { type: string }
+        createdAt: { $ref: "#/components/schemas/Instant" }
+        updatedAt: { $ref: "#/components/schemas/Instant" }
+        version: { type: integer }
+        deletedAt: { oneOf: [{ $ref: "#/components/schemas/Instant" }, { type: "null" }] }
+      required: [id, text, createdAt, updatedAt, version, deletedAt]
+      additionalProperties: false
+    NoteConflict:
+      type: object
+      properties:
+        error: { type: string }
+        current: { $ref: "#/components/schemas/Note" }
+      required: [error, current]
+      additionalProperties: false

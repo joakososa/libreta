@@ -4,7 +4,7 @@
 - Implements: ADR-0005 (Optimistic concurrency with an integer `version`), ADR-0006 (Soft delete and audit log),
   ADR-0007 (Idempotent creation with client-generated ids)
 - Tests: `test/notes.test.ts`, recorded in `docs/tests/notes.md`
-- Contract: `docs/api.md` · Schema: `docs/db-schema.md`
+- Contract: `docs/openapi.yaml` · Schema: `docs/db-schema.md`
 
 All requests carry a valid Access token (see the Access gate spec, `docs/specs/access.md`). A note is
 `{ id, text, createdAt, updatedAt, version, deletedAt }`.

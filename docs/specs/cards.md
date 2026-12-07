@@ -5,6 +5,7 @@
   ADR-0007 (Idempotent creation with client-generated ids)
 - Related: views (`docs/specs/views.md`), projects (`docs/specs/projects.md`), capture from Android and offline
   (`docs/specs/capture.md`)
+- Contract: `docs/openapi.yaml` (ADR-0014) · Schema: `docs/db-schema.md`
 - Tests: written in the implementation PRs, recorded in `docs/tests/cards.md`
 
 The Libreta holds **cards**. A card is anything Joaquin writes down: an idea to refine later, a task, or a
@@ -107,6 +108,23 @@ in quotes, e.g. "Anotar".
 | --- | --- |
 | CARD-23 | The full editor has "Fecha límite". A card with a due date shows a chip: "vence hoy", "vence mañana", "vence lun 14 dic · 7 d" or "venció hace 2 d"; the chip is red when 3 days or less remain or the date has passed. |
 | CARD-24 | When an Inbox, this-week or Pila card is due within the next 7 days (or overdue) and has **no day**, a yellow box at the top of the screen says "Vence en los próximos 7 días · ubicalo en un día" and lists those cards, nearest first, each with its due date and a day selector (choosing a day moves it to this week, as CARD-11). The box disappears when no card needs a day. |
+
+## Rules the server keeps
+
+These hold whoever writes: the app, Claude through the connector, or the import script, so the server enforces
+them. The shape of the API (routes, fields, types, limits, status codes) is the contract in `docs/openapi.yaml`
+(ADR-0014, API contract in OpenAPI; behaviour rules in the feature specs); these are the rules a schema cannot say.
+
+| Id | Requirement |
+| --- | --- |
+| CARD-25 | A new card starts in the **Inbox** unless another state is given; it can be created in the Inbox, this week, the Pila or References, **never directly done or discarded**. It starts with version 1, no position, and its days in stage counted from its creation (`stateSince` = `createdAt`). Without an id, the server gives it one. |
+| CARD-26 | **Only this week's cards have a day and a time.** Moving a card out of this week clears both ("Volver a la Pila", CARD-05); giving a day or a time to a card that will not be in this week is refused. |
+| CARD-27 | **Links in the text** (CARD-02), whoever writes it: every `http://` or `https://` link in the text is taken out of it and added to the links (after the links sent), and extra spaces are collapsed. If nothing is left of the text, it becomes the first link's site name without `www.` (e.g. `youtube.com`). |
+| CARD-28 | **A retry never duplicates** (ADR-0007, Idempotent creation with client-generated ids): creating again with the same id and the same text (as stored, after CARD-27) returns the existing card and creates nothing; the same id with a different text is refused, with the existing card. |
+| CARD-29 | **Changes carry the version read** (ADR-0005, Optimistic concurrency with an integer `version`): a change touches only the fields sent and adds 1 to the version; a change made with an old version is refused with the current card and changes nothing (CARD-17). |
+| CARD-30 | **Days in stage** (CARD-13): changing the state sets `stateSince` to now; any other change keeps it. A change may send `stateSince` itself (a past or present time, never the future), which wins: "Deshacer" uses it to put a card back exactly as it was (CARD-08). |
+| CARD-31 | Changing the day clears the time (CARD-22) unless the same change sends a time. Changing the state or the day sends the card to the end of its new section (no position, CARD-21) unless the same change sends a position. |
+| CARD-32 | **Every write is audited** (ADR-0006, Soft delete and audit log): each creation or change adds one row to `audit_log` with who wrote (`pwa`, `mcp` or `script`), the operation, the card id and the whole card before (none on creation) and after, committed together with the write (if the audit row fails, the write is undone). A refused write or a repeated creation adds none. |
 
 ## Features of the current artifact that are dropped
 
