@@ -1,5 +1,5 @@
 // Libreta PWA. Plain JS, no build step (ADR-0003). Specs: docs/specs/cards.md (CARD-*), docs/specs/views.md
-// (VIEW-*), docs/specs/capture.md (CAP-*).
+// (VIEW-*), docs/specs/projects.md (PRJ-*), docs/specs/capture.md (CAP-*).
 // - Cards come from /api/cards (behind Cloudflare Access), refreshed on open and whenever the app comes back to
 //   the front (ADR-0009). Not live.
 // - Own changes show at once and are sent with the version they read; a 409 means "changed elsewhere" (ADR-0005).
@@ -13,6 +13,7 @@ const esc = (s) =>
 const CACHE_KEY = "libreta.cards";
 const PENDING_KEY = "libreta.pending";
 const TAB_KEY = "libreta.tab";
+const PROJECTS_KEY = "libreta.projects";
 const TZ = "America/Argentina/Buenos_Aires"; // CARD-11: dates follow Argentina time
 const ARCHIVE_SHOWN = 40; // VIEW-12
 const STATE_LABEL = {
@@ -25,10 +26,28 @@ const STATE_LABEL = {
 };
 const MOVED_TO = { week: "Esta semana", backlog: "la Pila", reference: "Referencias", inbox: "el Inbox" };
 const ADD_TO = { inbox: "el Inbox", hoy: "Hoy", semana: "Esta semana", pila: "la Pila", referencias: "Referencias" };
-const TABS = ["inbox", "hoy", "semana", "pila", "referencias", "archivo"];
+const TABS = ["inbox", "hoy", "semana", "pila", "proyectos", "referencias", "archivo"];
+// The API's palette (src/projects.ts), named in Spanish; CSS gives each one a light and a dark shade.
+const COLOR_LABEL = {
+  red: "Rojo",
+  orange: "Naranja",
+  amber: "Ámbar",
+  green: "Verde",
+  teal: "Verde azulado",
+  cyan: "Celeste",
+  blue: "Azul",
+  indigo: "Índigo",
+  purple: "Violeta",
+  pink: "Rosa",
+};
 
 let cards = [];
+let projects = [];
 let tab = "inbox";
+let openProject = null; // id of the project whose page is open in Proyectos (PRJ-11)
+let projectForm = null; // { id } editing a project, or { parentId } creating a sub-project
+let archivedOpen = false; // the "Archivados" list in Proyectos is unfolded (PRJ-12)
+let badge = null; // the projects counter's list is open: "hover" or "click" (PRJ-14)
 let query = "";
 let editing = null; // id of the card open in the full editor
 let inline = null; // { id, field } being edited in place
@@ -90,6 +109,7 @@ function writeLocal(key, value) {
 const pending = () => readLocal(PENDING_KEY, []);
 const savePending = (value) => writeLocal(PENDING_KEY, value);
 const saveCache = () => writeLocal(CACHE_KEY, cards);
+const saveProjects = () => writeLocal(PROJECTS_KEY, projects);
 
 // ---------- API ----------
 
@@ -140,9 +160,9 @@ function handleError(error) {
   }
 }
 
-function toast(message, action) {
+function toast(message, action, html = false) {
   const t = $("#toast");
-  t.innerHTML = `<span>${esc(message)}</span>`;
+  t.innerHTML = `<span>${html ? message : esc(message)}</span>`;
   if (action) {
     const b = document.createElement("button");
     b.type = "button";
@@ -186,6 +206,49 @@ const siteName = (url) => {
 };
 const fold = (s) => String(s ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 
+// ---------- reading projects (PRJ-*) ----------
+
+const findProject = (id) => (id ? projects.find((p) => p.id === id) : undefined);
+const byName = (a, b) => a.name.localeCompare(b.name, "es", { sensitivity: "base" });
+
+/** The project and its parents, top level first. */
+function lineage(project) {
+  const out = [];
+  for (let p = project; p && out.length < 50 && !out.includes(p); p = findProject(p.parentId)) out.unshift(p);
+  return out;
+}
+const pathOf = (p) => lineage(p).map((x) => x.name);
+const topOf = (p) => lineage(p)[0];
+/** PRJ-03: a project without a colour shows its parent's, and so on up. */
+const colorOf = (p) => [...lineage(p)].reverse().find((x) => x.color)?.color ?? null;
+/** Archived, or inside an archived project (PRJ-12). */
+const hiddenProject = (p) => lineage(p).some((x) => x.archivedAt);
+const childrenOf = (id) => projects.filter((p) => p.parentId === id && !p.archivedAt).sort(byName);
+
+/** The project and everything below it, archived or not. */
+function subtree(id) {
+  const ids = new Set([id]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const p of projects) if (p.parentId && ids.has(p.parentId) && !ids.has(p.id)) ids.add(p.id), (grew = true);
+  }
+  return ids;
+}
+
+/** Active projects below `parentId` (or all, from the top) as a tree: parent first, alphabetical at each level. */
+function tree(parentId = null, depth = 0) {
+  return childrenOf(parentId).flatMap((p) => [{ project: p, depth }, ...tree(p.id, depth + 1)]);
+}
+
+const inProject = (p) => {
+  const ids = subtree(p.id);
+  return cards.filter((c) => c.projectId && ids.has(c.projectId));
+};
+/** PRJ-08: done cards of the project and of all its sub-projects. */
+const doneCount = (p) => inProject(p).filter((c) => c.state === "done").length;
+/** PRJ-10: open tasks, this week and Pila, sub-projects included. */
+const openCount = (p) => inProject(p).filter((c) => c.state === "week" || c.state === "backlog").length;
+
 // ---------- rendering ----------
 
 const ICON = {
@@ -193,6 +256,50 @@ const ICON = {
   down: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>`,
   grip: `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="6" cy="3.5" r="1.3"/><circle cx="10" cy="3.5" r="1.3"/><circle cx="6" cy="8" r="1.3"/><circle cx="10" cy="8" r="1.3"/><circle cx="6" cy="12.5" r="1.3"/><circle cx="10" cy="12.5" r="1.3"/></svg>`,
 };
+
+const dot = (p) => `<span class="dot" style="background: var(--pc-${colorOf(p) ?? "none"})" aria-hidden="true"></span>`;
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+/** A row of the projects tree (PRJ-10): colour, name, star, open tasks; tapping it opens the project. */
+function projectRow(p, depth) {
+  const open = openCount(p);
+  return `<button type="button" class="prow" data-project="${esc(p.id)}" data-depth="${depth}" style="--depth: ${depth}">
+    ${dot(p)}<span class="pname">${esc(p.name)}</span>
+    <span class="star" title="Tareas hechas">★ ${doneCount(p)}</span>
+    <span class="open">${open ? plural(open, "abierta", "abiertas") : ""}</span>
+  </button>`;
+}
+
+/** PRJ-06: active projects as a tree, plus the card's own project if it is archived. */
+function projectOptions(selectedId) {
+  const own = findProject(selectedId);
+  const list = tree().map(({ project }) => project);
+  const extra = own && hiddenProject(own) ? [own] : [];
+  return (
+    `<option value="">Sin proyecto</option>` +
+    [...list, ...extra]
+      .map(
+        (p) =>
+          `<option value="${esc(p.id)}" ${p.id === selectedId ? "selected" : ""}>${esc(pathOf(p).join(" › "))}${extra.includes(p) ? " (archivado)" : ""}</option>`,
+      )
+      .join("")
+  );
+}
+
+/** PRJ-07: the project's path in its colour; shortened in the middle by fitChips() when it does not fit. */
+function projectChip(card) {
+  const p = findProject(card.projectId);
+  if (!p) return "";
+  const path = pathOf(p);
+  return `<button type="button" class="chip project" data-chip="project" data-project="${esc(p.id)}" data-path="${esc(JSON.stringify(path))}" title="${esc(path.join(" › "))}" style="--pc: var(--pc-${colorOf(p) ?? "none"})">${esc(path.join(" › "))}</button>`;
+}
+
+function fitChips() {
+  for (const chip of document.querySelectorAll('#view [data-chip="project"]')) {
+    const path = JSON.parse(chip.dataset.path);
+    if (path.length > 2 && chip.scrollWidth > chip.clientWidth) chip.textContent = `${path[0]} › … › ${path[path.length - 1]}`;
+  }
+}
 
 function daySelect(card, placeholder) {
   const none = card.state === "week" ? "Sin día" : placeholder;
@@ -260,6 +367,7 @@ function editorHtml(card) {
       .join("")}${card.day && !rolling().some((r) => r.iso === card.day) ? `<option value="${esc(card.day)}" selected>${esc(dayLabel(card.day))}</option>` : ""}</select></label>
     <label>Hora<input type="time" name="time" value="${esc(card.time ?? "")}"></label>
     <label>Fecha límite<input type="date" name="dueDate" value="${esc(card.dueDate ?? "")}"></label>
+    <label class="full">Proyecto<select name="projectId" aria-label="Proyecto">${projectOptions(card.projectId)}</select></label>
     <div class="full editor-block"><span class="lbl">Links</span>
       <ul class="lk-list" data-lklist>${(card.links ?? [])
         .map(
@@ -340,7 +448,7 @@ function cardHtml(card, { group = null, todayList = false } = {}) {
     : "";
   const addLink = `<button type="button" class="link-add" data-act="addlink" data-id="${id}">+ link</button>`;
   return `<div class="item${s === "done" ? " done" : ""}${g ? " sortable" : ""}${check ? " checkable" : ""}" data-item="${id}"${g ? ` data-group="${g}"` : ""}>
-    ${rail}${checkbox}${text}${note}${linksBlock(card)}${addLink}
+    ${rail}${checkbox}${text}${note}${linksBlock(card)}${addLink}${projectChip(card)}
     ${meta.trim() ? `<div class="meta">${meta}</div>` : ""}
     <div class="actions">${actions}</div>
   </div>`;
@@ -370,9 +478,9 @@ function renderHoy() {
   const timed = today.filter((c) => c.time).sort(byTime);
   const untimed = [...pendingFor("week", todayISO()), ...today.filter((c) => !c.time).sort(byPosition(oldest))];
   if (!over.length && !timed.length && !untimed.length) {
-    return empty("Nada para hoy.", " Desde Esta semana o la Pila elegí «hoy» en el día, o anotá arriba y cae directo acá.");
+    return badgeHtml(cards.filter(inHoy)) + empty("Nada para hoy.", " Desde Esta semana o la Pila elegí «hoy» en el día, o anotá arriba y cae directo acá.");
   }
-  let html = section("Atrasadas", over, "hoy:atrasadas");
+  let html = badgeHtml(cards.filter(inHoy)) + section("Atrasadas", over, "hoy:atrasadas");
   if (timed.length || untimed.length) {
     html += `<div class="sec"><h3>${esc(dayLabel(todayISO()).replace(" · hoy", ""))}</h3></div>`;
     html += `<p class="hint">Lo que tiene hora va primero. Lo demás lo ordenás vos.</p>`;
@@ -385,7 +493,8 @@ function renderHoy() {
 function renderSemana() {
   const open = cards.filter((c) => c.state === "week" && !inHoy(c));
   const hoyCount = cards.filter(inHoy).length;
-  let html = hoyCount
+  let html = badgeHtml(cards.filter((c) => c.state === "week"));
+  html += hoyCount
     ? `<p class="hint top">Lo de hoy está en <button type="button" class="linkish" data-gotab="hoy">Hoy (${hoyCount})</button>.</p>`
     : "";
   const noDay = [...pendingFor("week", null), ...open.filter((c) => !c.day)];
@@ -407,9 +516,131 @@ function renderPila() {
     return empty("La Pila está vacía.", " Acá va todo lo pendiente que no es de esta semana.");
   }
   return (
+    badgeHtml(pila) +
     section("Con fecha límite", pila.filter((c) => c.dueDate).sort(byPosition(byDue)), "pila:fecha") +
     section("Sin fecha", undated, "pila:sin")
   );
+}
+
+// ---------- projects: tab, page, counter (PRJ-*) ----------
+
+function renderProyectos() {
+  const p = findProject(openProject);
+  if (p) return renderProjectPage(p);
+  const rows = tree();
+  let html = rows.length
+    ? `<div class="ptree">${rows.map(({ project, depth }) => projectRow(project, depth)).join("")}</div>`
+    : empty("Sin proyectos.", " Escribí arriba el nombre de uno para crearlo.");
+  const archived = projects.filter((x) => x.archivedAt && !findProject(x.parentId)?.archivedAt).sort(byName);
+  if (archived.length) {
+    html += `<details class="archived"${archivedOpen ? " open" : ""}><summary>Archivados (${archived.length})</summary>${archived
+      .map(
+        (x) =>
+          `<div class="arow">${dot(x)}<span class="pname">${esc(x.name)}</span><span class="star">★ ${doneCount(x)}</span><button type="button" data-pact="restore" data-pid="${esc(x.id)}">Restaurar</button></div>`,
+      )
+      .join("")}</details>`;
+  }
+  return html;
+}
+
+function projectFormHtml(p) {
+  const top = !p.parentId;
+  const colors = Object.entries(COLOR_LABEL)
+    .map(([value, label]) => `<option value="${value}" ${p.color === value ? "selected" : ""}>${esc(label)}</option>`)
+    .join("");
+  const below = subtree(p.id);
+  const parents = tree()
+    .filter(({ project }) => !below.has(project.id))
+    .map(({ project }) => `<option value="${esc(project.id)}" ${project.id === p.parentId ? "selected" : ""}>${esc(pathOf(project).join(" › "))}</option>`)
+    .join("");
+  return `<form class="editor" data-pform="${esc(p.id)}">
+    <label class="full">Nombre<input name="name" value="${esc(p.name)}" maxlength="80" required></label>
+    <label class="full">Descripción<textarea name="description" maxlength="2000">${esc(p.description)}</textarea></label>
+    <label>Color<select name="color" aria-label="Color">${top ? "" : `<option value="" ${p.color ? "" : "selected"}>Igual que el padre</option>`}${colors}</select></label>
+    <label>Dentro de<select name="parentId" aria-label="Dentro de"><option value="">Ninguno (arriba de todo)</option>${parents}</select></label>
+    <div class="actions full"><button class="primary" type="submit">Guardar</button><button type="button" class="ghost" data-pact="close">Cancelar</button></div>
+  </form>`;
+}
+
+/** PRJ-11: path, name, description, sub-projects and the project's own cards. */
+function renderProjectPage(p) {
+  const path = lineage(p);
+  const crumbs = [`<button type="button" class="linkish" data-project="">Proyectos</button>`]
+    .concat(path.slice(0, -1).map((x) => `<button type="button" class="linkish" data-project="${esc(x.id)}">${esc(x.name)}</button>`))
+    .concat(`<span>${esc(p.name)}</span>`)
+    .join(" › ");
+  let html = `<div class="ppage">
+    <nav class="ppath" aria-label="Ruta del proyecto">${crumbs}</nav>
+    <div class="phead">${dot(p)}<h2 class="ptitle">${esc(p.name)}</h2><span class="star" title="Tareas hechas">★ ${doneCount(p)}</span></div>
+    ${p.description ? `<p class="pdesc">${esc(p.description)}</p>` : ""}`;
+  if (projectForm?.id === p.id) {
+    html += projectFormHtml(p);
+  } else if (projectForm?.parentId === p.id) {
+    html += `<form class="add sub" data-newsub="${esc(p.id)}" autocomplete="off">
+      <input name="name" aria-label="Nombre del subproyecto" placeholder="Nombre del subproyecto" maxlength="80" required>
+      <button class="primary" type="submit">Crear</button><button type="button" class="ghost" data-pact="close">Cancelar</button>
+    </form>`;
+  } else if (!p.archivedAt) {
+    html += `<div class="actions">
+      <button type="button" data-pact="edit" data-pid="${esc(p.id)}">Editar</button>
+      <button type="button" data-pact="newsub" data-pid="${esc(p.id)}">Nuevo subproyecto</button>
+      <button type="button" class="ghost" data-pact="archive" data-pid="${esc(p.id)}">Archivar</button>
+    </div>`;
+  }
+  const subs = tree(p.id);
+  if (subs.length) {
+    html += `<div class="psubs"><h4>Subproyectos</h4><div class="ptree">${subs.map(({ project, depth }) => projectRow(project, depth)).join("")}</div></div>`;
+  }
+  html += `</div>`;
+  const own = cards.filter((c) => c.projectId === p.id);
+  const sorted = (state) => own.filter((c) => c.state === state).sort(oldest);
+  const week = own.filter((c) => c.state === "week").sort((a, b) => String(a.day ?? "9").localeCompare(String(b.day ?? "9")) || oldest(a, b));
+  const done = own.filter((c) => c.state === "done").sort(newest);
+  const body = section("Esta semana", week, null) + section("Pila", sorted("backlog"), null) + section("Inbox", sorted("inbox"), null) + section("Hechas", done, null);
+  return html + (body || `<p class="hint top">Todavía no hay tareas en este proyecto. Elegilo en «Proyecto» al editar una tarjeta.</p>`);
+}
+
+/**
+ * PRJ-13/14: how many top-level projects have cards in this tab, and a list of them on tap or hover.
+ * Archived projects (and their cards) are left out.
+ */
+function badgeHtml(list) {
+  const counted = list.filter((c) => {
+    const p = findProject(c.projectId);
+    return p && !hiddenProject(p);
+  });
+  if (!counted.length) return "";
+  const countIn = (p) => {
+    const ids = subtree(p.id);
+    return counted.filter((c) => ids.has(c.projectId)).length;
+  };
+  const tops = [...new Set(counted.map((c) => topOf(findProject(c.projectId))))]
+    .map((p) => ({ p, n: countIn(p) }))
+    .sort((a, b) => b.n - a.n || byName(a.p, b.p));
+  const row = (p, n, depth, tag = "div") =>
+    `<${tag} class="pop-row" data-depth="${depth}" style="--depth: ${depth}">${dot(p)}<span class="pname">${esc(p.name)}</span><span class="pcount">${n}</span></${tag}>`;
+  const rows = tops
+    .map(({ p, n }) => {
+      const subs = tree(p.id)
+        .map(({ project, depth }) => ({ project, depth: depth + 1, n: countIn(project) }))
+        .filter((x) => x.n > 0);
+      if (!subs.length) return row(p, n, 0);
+      return `<details>${row(p, n, 0, "summary")}${subs.map((x) => row(x.project, x.n, x.depth)).join("")}</details>`;
+    })
+    .join("");
+  const none = list.filter((c) => !c.projectId && !c.pending).length;
+  return `<div class="pbar"><div class="pbadge-wrap">
+    <button type="button" class="pbadge" aria-expanded="${badge ? "true" : "false"}">${plural(tops.length, "proyecto", "proyectos")}</button>
+    <div class="ppop"${badge ? "" : " hidden"}>${rows}<div class="pop-none">Sin proyecto: ${none}</div></div>
+  </div></div>`;
+}
+
+function setBadge(state) {
+  badge = state;
+  const pop = document.querySelector(".ppop");
+  if (!pop) return;
+  pop.hidden = !state;
+  document.querySelector(".pbadge")?.setAttribute("aria-expanded", String(!!state));
 }
 
 function renderReferencias() {
@@ -458,7 +689,7 @@ function renderSoon() {
 }
 
 function render() {
-  if (inline || editing || drag) {
+  if (inline || editing || drag || projectForm) {
     dirty = true; // VIEW-15: never interrupt an edit or a drag
     return;
   }
@@ -475,7 +706,7 @@ function draw() {
   const input = $("#add-input");
   input.disabled = !canAdd;
   $("#add-btn").disabled = !canAdd;
-  input.placeholder = canAdd ? `Anotá en ${ADD_TO[tab]}…` : "Elegí otra pestaña para anotar";
+  input.placeholder = tab === "proyectos" ? "Nuevo proyecto…" : canAdd ? `Anotá en ${ADD_TO[tab]}…` : "Elegí otra pestaña para anotar";
   for (const b of document.querySelectorAll("nav.tabs button")) {
     b.setAttribute("aria-selected", String(!query && b.dataset.tab === tab));
   }
@@ -485,9 +716,18 @@ function draw() {
   $("#c-semana").textContent = count(cards.filter((c) => c.state === "week" && !inHoy(c)).length + pendingFor("week", null).length);
   $("#c-pila").textContent = count(cards.filter((c) => c.state === "backlog").length + pendingFor("backlog").length);
   renderSoon();
-  const views = { inbox: renderInbox, hoy: renderHoy, semana: renderSemana, pila: renderPila, referencias: renderReferencias, archivo: renderArchivo };
+  const views = {
+    inbox: renderInbox,
+    hoy: renderHoy,
+    semana: renderSemana,
+    pila: renderPila,
+    proyectos: renderProyectos,
+    referencias: renderReferencias,
+    archivo: renderArchivo,
+  };
   $("#view").innerHTML = query ? renderSearch() : views[tab]();
   markEnds();
+  fitChips();
 }
 
 const groupEls = (g) => [...document.querySelectorAll("#view .item[data-group]")].filter((el) => el.dataset.group === g);
@@ -568,13 +808,18 @@ function markDone(card) {
   const before = { state: card.state, stateSince: card.stateSince, position: card.position ?? null };
   if (card.state === "week") Object.assign(before, { day: card.day ?? null, time: card.time ?? null });
   write(card.id, { state: "done" });
-  toast("Hecho · pasó al Archivo", {
+  const project = findProject(card.projectId);
+  const top = project && topOf(project);
+  const message = top
+    ? `Hecho · <span class="star pop">★ ${doneCount(top)}</span> en ${esc(top.name)}` // PRJ-09: the reward
+    : "Hecho · pasó al Archivo";
+  toast(message, {
     label: "Deshacer",
     run: () => {
       write(card.id, before);
       toast("Vuelve a donde estaba");
     },
-  });
+  }, true);
 }
 
 /** CARD-11: choosing a day; on an Inbox or Pila card it also moves it to this week. */
@@ -594,6 +839,61 @@ function saveOrder(ids) {
     const c = find(id);
     if (c && c.position !== k) write(id, { position: k });
   });
+}
+
+// ---------- writing projects (PRJ-*): online only, the server answers before the screen changes ----------
+
+const NAME_TAKEN = "Ya hay un proyecto con ese nombre ahí."; // PRJ-05
+
+function putProject(project) {
+  projects = [...projects.filter((p) => p.id !== project.id), project];
+  saveProjects();
+}
+
+async function createProject(name, parentId = null) {
+  if (name.length > 80) return toast("El nombre puede tener hasta 80 caracteres."), null;
+  try {
+    const body = { id: crypto.randomUUID(), name }; // ADR-0007: a retry of this request creates nothing new
+    if (parentId) body.parentId = parentId;
+    const { status, data } = await api("POST", "/api/projects", body);
+    if (status === 201 || status === 200) {
+      putProject(data);
+      toast("Proyecto creado");
+      return data;
+    }
+    toast(status === 409 ? NAME_TAKEN : `No se pudo crear: ${data?.error ?? status}`);
+  } catch (error) {
+    handleError(error);
+  }
+  return null;
+}
+
+/**
+ * Sends a change with the project's version (ADR-0005). Archiving and restoring carry the sub-projects along.
+ * Answers "ok", "taken" (PRJ-05: nothing saved, keep the form) or "failed" (the screen shows the server's version).
+ */
+async function changeProject(project, patch) {
+  try {
+    const { status, data } = await api("PATCH", `/api/projects/${project.id}`, { ...patch, version: project.version });
+    if (status === 200) {
+      if ("archived" in patch) await loadProjects();
+      else putProject(data);
+      return "ok";
+    }
+    if (status === 409 && data?.current) {
+      putProject(data.current);
+      toast("Este proyecto cambió en otro lado. Te muestro la versión actual.");
+    } else if (status === 409) {
+      toast(NAME_TAKEN);
+      return "taken";
+    } else {
+      toast(`No se pudo guardar: ${data?.error ?? status}`);
+      await loadProjects();
+    }
+  } catch (error) {
+    handleError(error);
+  }
+  return "failed";
 }
 
 // ---------- creating (offline-capable, CAP-06) ----------
@@ -620,6 +920,11 @@ $("#add-form").addEventListener("submit", async (event) => {
   const input = $("#add-input");
   const text = input.value.trim();
   if (!text || tab === "archivo") return; // CARD-03
+  if (tab === "proyectos" && !query) {
+    // PRJ-01: in Proyectos the box creates a top-level project.
+    if (await createProject(text)) input.value = "";
+    return render();
+  }
   input.value = "";
   const target = { inbox: ["inbox"], hoy: ["week", todayISO()], semana: ["week", null], pila: ["backlog"], referencias: ["reference"] }[tab];
   const [state, day = null] = target;
@@ -643,10 +948,16 @@ async function load() {
   loading = true;
   try {
     await sendPending();
-    const { status, data } = await api("GET", "/api/cards");
-    if (status === 200) {
-      cards = data;
+    const [cardList, projectList] = await Promise.all([api("GET", "/api/cards"), api("GET", "/api/projects")]);
+    if (cardList.status === 200) {
+      cards = cardList.data;
       saveCache();
+    }
+    if (projectList.status === 200) {
+      projects = projectList.data;
+      saveProjects();
+    }
+    if (cardList.status === 200 && projectList.status === 200) {
       clearNotice();
       document.body.dataset.synced = "1";
     }
@@ -658,12 +969,24 @@ async function load() {
   }
 }
 
+async function loadProjects() {
+  const { status, data } = await api("GET", "/api/projects");
+  if (status === 200) {
+    projects = data;
+    saveProjects();
+  }
+}
+
 // ---------- events ----------
 
 function setTab(t) {
   tab = TABS.includes(t) ? t : "inbox";
   editing = null;
   inline = null;
+  openProject = null;
+  projectForm = null;
+  archivedOpen = false;
+  badge = null;
   if (query) clearSearch(false);
   writeLocal(TAB_KEY, tab); // VIEW-03
   draw();
@@ -676,6 +999,27 @@ function clearSearch(redraw = true) {
 }
 
 document.addEventListener("click", (event) => {
+  // PRJ-14: the counter's list opens on tap and closes on a tap outside it.
+  if (event.target.closest(".pbadge")) return setBadge(badge === "click" ? null : "click");
+  if (badge && !event.target.closest(".ppop")) setBadge(null);
+
+  const toProject = event.target.closest("[data-project]");
+  if (toProject) {
+    // A row of the tree, a project chip on a card (PRJ-07) or a part of the path (PRJ-11).
+    tab = "proyectos";
+    writeLocal(TAB_KEY, tab);
+    openProject = toProject.dataset.project || null;
+    projectForm = null;
+    editing = null;
+    inline = null;
+    badge = null;
+    if (query) clearSearch(false);
+    draw();
+    return window.scrollTo(0, 0);
+  }
+  const pact = event.target.closest("[data-pact]");
+  if (pact) return projectAction(pact.dataset.pact, findProject(pact.dataset.pid));
+
   const copy = event.target.closest("a[data-copy]");
   if (copy) {
     const card = find(copy.dataset.copy);
@@ -766,6 +1110,70 @@ document.addEventListener("change", (event) => {
   }
 });
 
+async function projectAction(act, project) {
+  if (act === "close") {
+    projectForm = null;
+    return draw();
+  }
+  if (!project) return;
+  if (act === "edit" || act === "newsub") {
+    projectForm = act === "edit" ? { id: project.id } : { parentId: project.id };
+    draw();
+    document.querySelector('[data-pform] input[name="name"], [data-newsub] input[name="name"]')?.focus();
+  } else if (act === "archive") {
+    // PRJ-12: hides it and its sub-projects; nothing is deleted.
+    if ((await changeProject(project, { archived: true })) === "ok") {
+      openProject = null;
+      toast(`Archivado: ${project.name}`);
+    }
+    draw();
+  } else if (act === "restore") {
+    if ((await changeProject(project, { archived: false })) === "ok") toast(`Restaurado: ${project.name}`);
+    draw();
+  }
+}
+
+document.addEventListener("toggle", (event) => {
+  if (event.target.matches?.("details.archived")) archivedOpen = event.target.open;
+}, true);
+
+// PRJ-14: with a mouse, hovering the counter opens its list too.
+document.addEventListener("pointerover", (event) => {
+  if (event.pointerType !== "mouse") return;
+  const inside = !!event.target.closest?.(".pbadge-wrap");
+  if (inside && !badge) setBadge("hover");
+  else if (!inside && badge === "hover") setBadge(null);
+});
+
+document.addEventListener("submit", async (event) => {
+  const form = event.target.closest("form[data-pform], form[data-newsub]");
+  if (!form) return;
+  event.preventDefault();
+  if (form.dataset.newsub) {
+    const name = form.elements.name.value.trim();
+    if (!name) return;
+    if (await createProject(name, form.dataset.newsub)) projectForm = null;
+    return draw();
+  }
+  const project = findProject(form.dataset.pform);
+  if (!project) return;
+  const f = form.elements;
+  const next = {
+    name: f.name.value.trim(),
+    description: f.description.value.trim(),
+    color: f.color.value || null,
+    parentId: f.parentId.value || null,
+  };
+  if (!next.name) return toast("Escribí el nombre.");
+  const patch = {};
+  for (const [k, v] of Object.entries(next)) if (v !== (project[k] ?? (k === "description" ? "" : null))) patch[k] = v;
+  if (patch.parentId === null && !next.color) delete patch.color; // to the top level: the server picks a colour (PRJ-02)
+  const result = Object.keys(patch).length ? await changeProject(project, patch) : "none";
+  if (result !== "taken") projectForm = null;
+  draw();
+  if (result === "ok") toast("Guardado");
+});
+
 /** CARD-16: the full editor sends only what changed. */
 document.addEventListener("submit", (event) => {
   const form = event.target.closest("form[data-form]");
@@ -782,6 +1190,7 @@ document.addEventListener("submit", (event) => {
     note: f.note.value.trim(),
     state: f.state.value,
     dueDate: f.dueDate.value || null,
+    projectId: f.projectId.value || null,
     links,
   };
   if (!next.text) return toast("Escribí qué es.");
@@ -923,6 +1332,7 @@ document.addEventListener("pointercancel", () => endDrag(true));
 $("#today").textContent = new Intl.DateTimeFormat("es-AR", { timeZone: TZ, weekday: "long", day: "numeric", month: "long" }).format(new Date());
 tab = TABS.includes(readLocal(TAB_KEY, "inbox")) ? readLocal(TAB_KEY, "inbox") : "inbox";
 cards = readLocal(CACHE_KEY, []);
+projects = readLocal(PROJECTS_KEY, []);
 draw();
 load();
 
