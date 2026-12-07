@@ -127,7 +127,7 @@ nav.tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: 
 
 .item { padding: 10px 14px 12px 40px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; position: relative; }
 .item.done .txt { text-decoration: line-through; color: var(--muted); }
-.item.pending { opacity: 0.7; }
+.item.pending, .prow.pending { opacity: 0.7; }
 .item .check { position: absolute; left: 7px; top: 11px; width: 16px; height: 16px; accent-color: var(--accent); }
 .txt { font-weight: 700; overflow-wrap: anywhere; cursor: text; border-radius: 4px; }
 .txt:hover, .note:hover { background: var(--accent-soft); }
