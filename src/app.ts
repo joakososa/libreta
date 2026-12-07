@@ -73,7 +73,7 @@ export function createApp(deps: AppDeps) {
 
   app.get("/api/me", (c) => c.json({ email: c.var.identity.email }));
 
-  // Cards (docs/specs/cards-api.md). No delete route: discarding is a state (CAPI-14).
+  // Cards (docs/specs/cards.md, docs/openapi.yaml). No delete route: discarding is a state (CARD-09).
   app.get("/api/cards", async (c) => c.json(await listCards(c.env.DB)));
 
   app.post("/api/cards", async (c) => {

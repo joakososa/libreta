@@ -1,4 +1,4 @@
--- Cards: everything written down in the Libreta (docs/specs/cards.md, docs/specs/cards-api.md).
+-- Cards: everything written down in the Libreta (docs/specs/cards.md; contract docs/openapi.yaml).
 
 CREATE TABLE cards (
   id          TEXT PRIMARY KEY,                -- client-generated UUID (makes creation idempotent)

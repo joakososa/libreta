@@ -1,4 +1,5 @@
-// Spec: docs/specs/cards-api.md (CAPI-*). Test data is invented.
+// Spec: docs/specs/cards.md (server rules CARD-25 to CARD-32, and CARD-09) and the contract in docs/openapi.yaml
+// (tests named after an operationId check what only the contract says). Test data is invented.
 
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
@@ -36,7 +37,7 @@ const patch = (card: Pick<Card, "id">, body: Record<string, unknown>) =>
 const tick = () => new Promise((r) => setTimeout(r, 5));
 
 describe("create and list", () => {
-  it("CAPI-01 creates a card with defaults, trimmed text and version 1 (201)", async () => {
+  it("CARD-25 creates an Inbox card with trimmed text, version 1 and days counted from creation (201)", async () => {
     const id = crypto.randomUUID();
     const res = await call("POST", "/api/cards", { body: { id, text: "  Comprar yerba  " } });
     expect(res.status).toBe(201);
@@ -56,7 +57,7 @@ describe("create and list", () => {
     expect(res.body.stateSince).toBe(res.body.createdAt);
   });
 
-  it("CAPI-01 generates a UUID when no id is sent and keeps the optional fields", async () => {
+  it("CARD-25 generates a UUID when no id is sent and keeps the optional fields", async () => {
     const card = await create({
       text: "Llamar al plomero",
       note: " por la canilla ",
@@ -73,7 +74,7 @@ describe("create and list", () => {
     });
   });
 
-  it("CAPI-02 creates a this-week card with a day and a time", async () => {
+  it("CARD-26 creates a this-week card with a day and a time", async () => {
     const card = await create({ text: "Turno dentista", state: "week", day: "2026-12-09", time: "09:30" });
     expect(card).toMatchObject({ state: "week", day: "2026-12-09", time: "09:30" });
   });
@@ -83,11 +84,11 @@ describe("create and list", () => {
     ["state discarded", { text: "x", state: "discarded" }],
     ["day without week", { text: "x", state: "backlog", day: "2026-12-09" }],
     ["time without week", { text: "x", time: "10:00" }],
-  ])("CAPI-02 refuses to create %s (400)", async (_label, body) => {
+  ])("CARD-25 / CARD-26 refuses to create %s (400)", async (_label, body) => {
     expect((await call("POST", "/api/cards", { body })).status).toBe(400);
   });
 
-  it("CAPI-03 moves links out of the text into links, after the links sent", async () => {
+  it("CARD-27 moves links out of the text into links, after the links sent", async () => {
     const card = await create({
       text: "Leer  https://example.com/a  sobre agentes https://example.org/b",
       links: [{ url: "https://example.net/first", title: "Primero" }],
@@ -100,13 +101,13 @@ describe("create and list", () => {
     ]);
   });
 
-  it("CAPI-03 a text that is only a link becomes the site's name without www", async () => {
+  it("CARD-27 a text that is only a link becomes the site's name without www", async () => {
     const card = await create({ text: "https://www.example.com/watch?v=123" });
     expect(card.text).toBe("example.com");
     expect(card.links).toEqual([{ url: "https://www.example.com/watch?v=123", title: "" }]);
   });
 
-  it("CAPI-04 a repeated creation (same id, same text) returns 200 and the existing card", async () => {
+  it("CARD-28 a repeated creation (same id, same text) returns 200 and the existing card", async () => {
     const id = crypto.randomUUID();
     await create({ id, text: "Ver https://example.com/v" });
     const retry = await call("POST", "/api/cards", { body: { id, text: "Ver https://example.com/v" } });
@@ -116,7 +117,7 @@ describe("create and list", () => {
     expect(count).toBe(1);
   });
 
-  it("CAPI-05 refuses to reuse an id for a different text (409 with the current card)", async () => {
+  it("CARD-28 refuses to reuse an id for a different text (409 with the current card)", async () => {
     const id = crypto.randomUUID();
     await create({ id, text: "uno" });
     const res = await call("POST", "/api/cards", { body: { id, text: "otro" } });
@@ -124,7 +125,7 @@ describe("create and list", () => {
     expect(res.body.current).toMatchObject({ id, text: "uno" });
   });
 
-  it("CAPI-06 lists every card in any state, oldest first", async () => {
+  it("listCards lists every card in any state, oldest first", async () => {
     const older = await create({ text: "vieja" });
     await tick();
     const newer = await create({ text: "nueva", state: "reference" });
@@ -138,7 +139,7 @@ describe("create and list", () => {
 });
 
 describe("update", () => {
-  it("CAPI-07 changes only the fields sent: version + 1, updatedAt refreshed", async () => {
+  it("CARD-29 changes only the fields sent: version + 1, updatedAt refreshed", async () => {
     const card = await create({ text: "v1", note: "nota", dueDate: "2027-02-01" });
     await tick();
     const res = await patch(card, { version: 1, text: " v2 ", links: [{ url: "https://example.com", title: "Ej" }] });
@@ -154,7 +155,7 @@ describe("update", () => {
     expect(res.body.updatedAt > card.updatedAt).toBe(true);
   });
 
-  it("CAPI-07 null clears the due date and the position", async () => {
+  it("updateCard null clears the due date and the position", async () => {
     const card = await create({ text: "x", dueDate: "2027-02-01" });
     const withPos = (await patch(card, { version: 1, position: 3 })).body as Card;
     expect(withPos.position).toBe(3);
@@ -162,7 +163,7 @@ describe("update", () => {
     expect(res.body).toMatchObject({ dueDate: null, position: null });
   });
 
-  it("CAPI-08 refuses a stale version with 409 and the current card, changing nothing", async () => {
+  it("CARD-29 refuses a stale version with 409 and the current card, changing nothing", async () => {
     const card = await create({ text: "v1" });
     await patch(card, { version: 1, text: "v2" });
     const stale = await patch(card, { version: 1, text: "pisada" });
@@ -172,7 +173,7 @@ describe("update", () => {
     expect(row).toEqual({ text: "v2", version: 2 });
   });
 
-  it("CAPI-09 changing state resets stateSince; other changes keep it", async () => {
+  it("CARD-30 changing state resets stateSince; other changes keep it", async () => {
     const card = await create({ text: "x", state: "backlog" });
     await tick();
     const edited = (await patch(card, { version: 1, text: "y", note: "n", dueDate: "2027-01-01" })).body as Card;
@@ -186,7 +187,7 @@ describe("update", () => {
     expect(otherDay.stateSince).toBe(moved.stateSince);
   });
 
-  it("CAPI-09 an explicit stateSince wins (Deshacer puts the card back as it was)", async () => {
+  it("CARD-30 an explicit stateSince wins (Deshacer puts the card back as it was)", async () => {
     const card = await create({ text: "x", state: "backlog" });
     await tick();
     const done = (await patch(card, { version: 1, state: "done" })).body as Card;
@@ -195,7 +196,7 @@ describe("update", () => {
     expect(undone).toMatchObject({ state: "backlog", stateSince: card.stateSince });
   });
 
-  it("CAPI-10 leaving week clears day and time", async () => {
+  it("CARD-26 leaving week clears day and time", async () => {
     const card = await create({ text: "x", state: "week", day: "2026-12-09", time: "18:00" });
     const res = await patch(card, { version: 1, state: "backlog" });
     expect(res.status).toBe(200);
@@ -206,12 +207,12 @@ describe("update", () => {
     ["a day on a backlog card", { day: "2026-12-09" }],
     ["a time on a backlog card", { time: "10:00" }],
     ["a day while moving to reference", { state: "reference", day: "2026-12-09" }],
-  ])("CAPI-10 refuses %s (400)", async (_label, body) => {
+  ])("CARD-26 refuses %s (400)", async (_label, body) => {
     const card = await create({ text: "x", state: "backlog" });
     expect((await patch(card, { version: 1, ...body })).status).toBe(400);
   });
 
-  it("CAPI-11 changing the day clears the time unless a time is sent", async () => {
+  it("CARD-31 changing the day clears the time unless a time is sent", async () => {
     const card = await create({ text: "x", state: "week", day: "2026-12-09", time: "18:00" });
     const cleared = (await patch(card, { version: 1, day: "2026-12-10" })).body as Card;
     expect(cleared).toMatchObject({ day: "2026-12-10", time: null });
@@ -221,7 +222,7 @@ describe("update", () => {
     expect(sameDay.time).toBe("08:15");
   });
 
-  it("CAPI-12 changing state or day sends the card to the end of its section unless a position is sent", async () => {
+  it("CARD-31 changing state or day sends the card to the end of its section unless a position is sent", async () => {
     const card = await create({ text: "x", state: "week", day: "2026-12-09" });
     await patch(card, { version: 1, position: 2 });
     expect((await patch(card, { version: 2, day: "2026-12-10" })).body.position).toBeNull();
@@ -233,12 +234,12 @@ describe("update", () => {
     expect((await patch(card, { version: 7, text: "renamed" })).body.position).toBe(1);
   });
 
-  it("CAPI-13 answers 404 for an unknown card", async () => {
+  it("updateCard answers 404 for an unknown card", async () => {
     const res = await call("PATCH", `/api/cards/${crypto.randomUUID()}`, { body: { version: 1, text: "x" } });
     expect(res.status).toBe(404);
   });
 
-  it("CAPI-14 there is no delete: DELETE answers 404 and the card stays", async () => {
+  it("CARD-09 there is no delete: DELETE answers 404 and the card stays", async () => {
     const card = await create({ text: "x" });
     expect((await call("DELETE", `/api/cards/${card.id}`)).status).toBe(404);
     const discarded = await patch(card, { version: 1, state: "discarded" });
@@ -272,7 +273,7 @@ describe("validation", () => {
     ["time out of range", { text: "x", state: "week", day: "2026-12-09", time: "24:00" }],
     ["time in another format", { text: "x", state: "week", day: "2026-12-09", time: "9:30" }],
     ["dueDate not a date", { text: "x", dueDate: "mañana" }],
-  ])("CAPI-15 refuses an invalid creation with 400: %s", async (_label, body) => {
+  ])("createCard refuses an invalid creation with 400: %s", async (_label, body) => {
     const res = await call("POST", "/api/cards", { body });
     expect(res.status).toBe(400);
     expect(typeof res.body.error).toBe("string");
@@ -285,7 +286,7 @@ describe("validation", () => {
     ["stateSince in the future", { stateSince: "2999-01-01T00:00:00.000Z" }],
     ["state unknown", { state: "someday" }],
     ["text blank", { text: " " }],
-  ])("CAPI-15 refuses an invalid update with 400: %s", async (_label, body) => {
+  ])("updateCard refuses an invalid update with 400: %s", async (_label, body) => {
     const card = await create({ text: "x" });
     expect((await patch(card, { version: 1, ...body })).status).toBe(400);
     expect((await call("GET", "/api/cards")).body.find((c: Card) => c.id === card.id).version).toBe(1);
@@ -297,14 +298,14 @@ describe("validation", () => {
     ["nothing to change", { version: 1 }],
     ["a field that cannot change (id)", { version: 1, id: crypto.randomUUID() }],
     ["a field that cannot change (createdAt)", { version: 1, createdAt: "2020-01-01T00:00:00.000Z" }],
-  ])("CAPI-16 refuses an update with 400: %s", async (_label, body) => {
+  ])("updateCard refuses an update with 400: %s", async (_label, body) => {
     const card = await create({ text: "x" });
     expect((await patch(card, body)).status).toBe(400);
   });
 });
 
 describe("audit", () => {
-  it("CAPI-17 records create and update with actor pwa, entity cards and before/after", async () => {
+  it("CARD-32 records create and update with actor pwa, entity cards and before/after", async () => {
     const card = await create({ text: "v1" });
     await patch(card, { version: 1, text: "v2", state: "backlog" });
 
@@ -319,7 +320,7 @@ describe("audit", () => {
     expect(rows[1]!.changed_at).toBe(after.updatedAt);
   });
 
-  it("CAPI-18 refused or no-op writes add no audit rows", async () => {
+  it("CARD-32 refused or no-op writes add no audit rows", async () => {
     const id = crypto.randomUUID();
     await create({ id, text: "v1" });
     await call("POST", "/api/cards", { body: { id, text: "v1" } }); // repeated creation
@@ -330,7 +331,7 @@ describe("audit", () => {
     expect(await auditRows(id)).toHaveLength(1);
   });
 
-  it("CAPI-19 a write whose audit insert fails is rolled back with it", async () => {
+  it("CARD-32 a write whose audit insert fails is rolled back with it", async () => {
     // Break the audit table for this test only: the write must not survive without its audit row.
     await env.DB.prepare("ALTER TABLE audit_log RENAME TO audit_log_off").run();
     try {

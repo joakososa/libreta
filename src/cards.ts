@@ -1,4 +1,4 @@
-// Data access for `cards` (docs/specs/cards-api.md). Shared by the HTTP API (actor "pwa") and, later, the MCP
+// Data access for `cards` (rules CARD-25 to CARD-32 in docs/specs/cards.md; contract docs/openapi.yaml). Shared by the HTTP API (actor "pwa") and, later, the MCP
 // tools (actor "mcp") and the import script (actor "script"), so the rules hold whoever writes.
 
 import { auditIfChanged, type Actor } from "./core/audit";
@@ -11,7 +11,7 @@ export const TITLE_MAX = 200;
 
 export const STATES = ["inbox", "week", "backlog", "reference", "done", "discarded"] as const;
 export type CardState = (typeof STATES)[number];
-/** States a card can be created in: a card is never created already done or discarded (CAPI-02). */
+/** States a card can be created in: a card is never created already done or discarded (CARD-25). */
 const CREATE_STATES: readonly CardState[] = ["inbox", "week", "backlog", "reference"];
 
 export interface Link {
@@ -181,7 +181,7 @@ const siteName = (url: string): string => {
   }
 };
 
-/** CAPI-03: links written inside the text are moved to the card's links. */
+/** CARD-27: links written inside the text are moved to the card's links. */
 function splitLinks(raw: string): { text: string; found: Link[] } {
   const found = (raw.match(URL_IN_TEXT) ?? []).map((url) => link({ url }));
   if (found.length === 0) return { text: raw, found };
@@ -191,7 +191,7 @@ function splitLinks(raw: string): { text: string; found: Link[] } {
 
 // ---- Reads ------------------------------------------------------------------------------------------------------
 
-/** Every card, in any state, oldest first (CAPI-06). */
+/** Every card, in any state, oldest first (listCards in docs/openapi.yaml). */
 export async function listCards(db: D1Database): Promise<Card[]> {
   const { results } = await db.prepare("SELECT * FROM cards ORDER BY created_at, id").all<CardRow>();
   return results.map(fromRow);
@@ -216,7 +216,7 @@ export interface CreateInput {
 }
 
 /**
- * Creates a card (CAPI-01 to CAPI-05). Idempotent by id: retrying the same creation returns the existing card
+ * Creates a card (CARD-25 to CARD-28). Idempotent by id: retrying the same creation returns the existing card
  * instead of creating a duplicate (ADR-0007).
  */
 export async function createCard(
@@ -290,7 +290,7 @@ export async function createCard(
 
 const EDITABLE = ["text", "note", "links", "state", "stateSince", "day", "time", "dueDate", "position"] as const;
 
-/** Partial update with optimistic concurrency (CAPI-07 to CAPI-13). There is no delete: discarding is a state. */
+/** Partial update with optimistic concurrency (CARD-26, CARD-29 to CARD-31). There is no delete: discarding is a state. */
 export async function updateCard(
   db: D1Database,
   id: string,
@@ -333,12 +333,12 @@ export async function updateCard(
   const nextState = patch.state ?? before.state;
   const stateChanged = nextState !== before.state;
 
-  // CAPI-10: only this week's cards have a day and a time.
+  // CARD-26: only this week's cards have a day and a time.
   let day: string | null = null;
   let cardTime: string | null = null;
   if (nextState === "week") {
     day = has("day") ? patch.day! : before.day;
-    // CAPI-11: a new day clears the time unless a time comes with it.
+    // CARD-31: a new day clears the time unless a time comes with it.
     cardTime = has("time") ? patch.time! : day !== before.day ? null : before.time;
   } else if ((has("day") && patch.day !== null) || (has("time") && patch.time !== null)) {
     return invalid("day and time are only for this week's cards (state week)");
@@ -351,12 +351,12 @@ export async function updateCard(
     note: patch.note ?? before.note,
     links: patch.links ?? before.links,
     state: nextState,
-    // CAPI-09: a state change restarts the days in stage, unless the caller says when (Deshacer).
+    // CARD-30: a state change restarts the days in stage, unless the caller says when (Deshacer).
     stateSince: patch.stateSince ?? (stateChanged ? ts : before.stateSince),
     day,
     time: cardTime,
     dueDate: has("dueDate") ? patch.dueDate! : before.dueDate,
-    // CAPI-12: a card that lands in another section goes to its end, unless a position comes with it.
+    // CARD-31: a card that lands in another section goes to its end, unless a position comes with it.
     position: has("position") ? patch.position! : stateChanged || dayChanged ? null : before.position,
     updatedAt: ts,
     version: before.version + 1,

@@ -3,6 +3,7 @@
 import { env } from "cloudflare:workers";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWK } from "jose";
 import { createApp, type Bindings } from "../src/app";
+import { checkContract } from "./contract";
 
 export const TEAM = "test-team.cloudflareaccess.com";
 export const AUD = "test-aud";
@@ -64,6 +65,7 @@ export async function call(method: string, path: string, opts: CallOptions = {})
   } catch {
     body = null; // not JSON (e.g. a 405 from the MCP transport)
   }
+  checkContract(method, path, res.status, body); // ADR-0014: every /api answer is one docs/openapi.yaml allows
   return { status: res.status, headers: res.headers, text, body };
 }
 
