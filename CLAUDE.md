@@ -105,9 +105,6 @@ Commits in a PR follow that order (tests commit, then implementation commit) whe
 
 ## 4. Plan
 
-The template's notes API, notes spec and their tests stay until the app (PR 4) and the connector (PR 7) use cards;
-the PR that removes their last user removes them.
-
 | # | PR | Status |
 | --- | --- | --- |
 | 1 | `docs`: specs for cards (`CARD-*`), views (`VIEW-*`), projects (`PRJ-*`) and capture (`CAP-*`); this plan | Done (2026-12-07, #1) |
@@ -116,7 +113,8 @@ the PR that removes their last user removes them.
 | 4 | PWA: tabs, cards and editor (`VIEW-*`, `CARD-*` UI) | Done (2026-12-07, #4) |
 | 5 | PWA: Proyectos tab, project page, counters, star (`PRJ-*` UI) | Done (2026-12-07, #5) |
 | 6 | Capture: install, Android share target, offline queue for cards and projects (`CAP-*`) | Done (2026-12-07, #6) |
-| 7 | MCP connector tools for cards and projects (spec + code) | Open |
+| 7 | MCP connector tools for cards and projects (spec + code) | Done (2026-12-07, #7) |
+| 7b | Remove the template's notes API, spec, tests and table (nothing uses them after 4 and 7) | Open |
 | 8 | Import from the artifact (spec + script; mapping kept in the private context repo) | After 3 |
 | 9 | Setup in Cloudflare (Joaquin, README) + first deploy + import + a week side by side | After 6–8 |
 

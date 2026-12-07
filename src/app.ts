@@ -4,7 +4,6 @@ import { requireAccess, type AccessBindings, type AccessIdentity } from "./core/
 import { createCard, listCards, updateCard, type CardResult } from "./cards";
 import { handleMcp } from "./mcp";
 import { createProject, listProjects, updateProject, type ProjectResult } from "./projects";
-import { createNote, listNotes, updateNote, type Note, type Result } from "./notes";
 
 export interface Bindings extends AccessBindings {
   DB: D1Database;
@@ -48,18 +47,6 @@ export function createApp(deps: AppDeps) {
   // Stateless: no SSE stream to open (GET) and no session to close (DELETE) (MCP-04).
   app.all("/mcp", (c) => c.json({ error: "Method not allowed" }, 405, { Allow: "POST" }));
 
-  const reply = (c: { json: (body: unknown, status?: number) => Response }, result: Result<Note>, okStatus = 200) => {
-    if (result.ok) return c.json(result.value, result.created ? 201 : okStatus);
-    switch (result.error) {
-      case "invalid":
-        return c.json({ error: result.message }, 400);
-      case "not_found":
-        return c.json({ error: "Not found" }, 404);
-      case "conflict":
-        return c.json({ error: "Changed since you read it", current: result.current }, 409);
-    }
-  };
-
   const replyCard = (c: { json: (body: unknown, status?: number) => Response }, result: CardResult) => {
     if (result.ok) return c.json(result.value, result.created ? 201 : 200);
     switch (result.error) {
@@ -101,20 +88,6 @@ export function createApp(deps: AppDeps) {
     const body = await readJson(c.req.raw);
     if (!body) return c.json({ error: "Body must be a JSON object" }, 400);
     return replyCard(c, await updateCard(c.env.DB, c.req.param("id"), body, "pwa"));
-  });
-
-  app.get("/api/notes", async (c) => c.json(await listNotes(c.env.DB)));
-
-  app.post("/api/notes", async (c) => {
-    const body = await readJson(c.req.raw);
-    if (!body) return c.json({ error: "Body must be a JSON object" }, 400);
-    return reply(c, await createNote(c.env.DB, body, "pwa"));
-  });
-
-  app.patch("/api/notes/:id", async (c) => {
-    const body = await readJson(c.req.raw);
-    if (!body) return c.json({ error: "Body must be a JSON object" }, 400);
-    return reply(c, await updateNote(c.env.DB, c.req.param("id"), body, "pwa"));
   });
 
   // Projects (docs/specs/projects.md, PRJ-16 to PRJ-24). No delete route: archiving is the soft delete (PRJ-22).
