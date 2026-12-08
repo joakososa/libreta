@@ -45,10 +45,14 @@ const importAll = async (items: ArtifactItem[], projectsMd = "", now = NOW) => {
 
 const idOf = (artifactId: string) => uuidV5(artifactId, NAMESPACE);
 
+/** The imported card as the app reads it (listCards), so it is also checked against the contract. */
 const getCard = async (artifactId: string) => {
-  const res = await call("GET", `/api/cards/${await idOf(artifactId)}`);
+  const id = await idOf(artifactId);
+  const res = await call("GET", "/api/cards");
   expect(res.status).toBe(200);
-  return res.body;
+  const card = (res.body as { id: string }[]).find((c) => c.id === id);
+  expect(card).toBeDefined();
+  return card as any;
 };
 
 const auditRows = async (id: string) =>
@@ -200,7 +204,7 @@ describe("MIG-04 days in stage", () => {
 });
 
 describe("MIG-05 projects", () => {
-  it("MIG-05 creates the listed projects, their parents, colours by PRJ-17, and sets each card's project", async () => {
+  it("MIG-05 creates the listed projects, their parents, colours by PRJ-17, and sets each card's project; --- ends the list", async () => {
     const top1 = uniqueName("Casa");
     const top2 = uniqueName("Estudio");
     const inCasa = item();
@@ -217,6 +221,10 @@ describe("MIG-05 projects", () => {
       `- \`${inSub.id}\` Ver la clase`,
       "",
       `**${top2} › Otro** (no cards yet)`,
+      "",
+      "---",
+      "**Sin proyecto** (after the end of the list: not a project)",
+      `- \`${loose.id}\` Suelta`,
     ].join("\n");
     const plan = await importAll([inCasa, inSub, loose], md);
 
