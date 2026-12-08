@@ -118,7 +118,8 @@ Commits in a PR follow that order (tests commit, then implementation commit) whe
 | 8 | Remove the template's notes API, spec, tests and table (nothing uses them after 4 and 7) | Done (2026-12-07, #8) |
 | 9 | Migration contract for the import from the artifact (`docs/migrations/0001-libreta-artifact.md`) | Done (2026-12-08, #9) |
 | 10 | Import script + tests (`MIG-*`); inputs and output kept in the private context repo | Done (2026-12-08, #10) |
-| 11 | Rename to libreta (Worker, domain, D1) + README setup and import steps; then Joaquin runs the setup, the import and a week side by side | Open |
+| 11 | Rename to libreta (Worker, domain, D1) + README setup and import steps; then Joaquin runs the setup, the import and a week side by side | Done (2026-12-08, #11); setup in progress |
+| 12 | README step 3: preview builds off and a token of its own (Cloudflare's current Workers Builds options) | Open |
 
 Plan numbers are the GitHub PR numbers. If a row needs two PRs, split it here before opening them.
 
