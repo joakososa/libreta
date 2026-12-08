@@ -21,7 +21,7 @@
     {
       "binding": "DB",
       "database_name": "libreta",
-      "database_id": "LIBRETA_D1_ID",
+      "database_id": "eea1aef5-9fd0-4d3f-abba-2bd776b42cfb",
       "migrations_dir": "migrations"
     }
   ],
