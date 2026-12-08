@@ -51,7 +51,7 @@ export async function call(method: string, path: string, opts: CallOptions = {})
   if (jwt) headers.set("Cf-Access-Jwt-Assertion", jwt);
   for (const [name, value] of Object.entries(opts.headers ?? {})) headers.set(name, value);
   const res = await app.fetch(
-    new Request(`https://ping.example${path}`, {
+    new Request(`https://libreta.example${path}`, {
       method,
       headers,
       body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
