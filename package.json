@@ -1,7 +1,7 @@
 {
-  "name": "ping",
+  "name": "libreta",
   "version": "0.1.0",
-  "description": "Stage-1 proof system and template: Worker + D1 + PWA behind Cloudflare Access.",
+  "description": "Joaquin's Libreta: Worker + D1 + PWA + MCP connector behind Cloudflare Access.",
   "scripts": {
     "dev": "wrangler dev",
     "types": "wrangler types --strict-vars=false",
@@ -16,12 +16,12 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/joakososa/ping.git"
+    "url": "git+https://github.com/joakososa/libreta.git"
   },
   "bugs": {
-    "url": "https://github.com/joakososa/ping/issues"
+    "url": "https://github.com/joakososa/libreta/issues"
   },
-  "homepage": "https://github.com/joakososa/ping#readme",
+  "homepage": "https://github.com/joakososa/libreta#readme",
   "dependencies": {
     "@cfworker/json-schema": "^4.1.7",
     "@modelcontextprotocol/sdk": "^1.32.2",

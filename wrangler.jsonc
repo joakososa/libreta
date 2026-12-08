@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "ping",
+  "name": "libreta",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
 
@@ -8,7 +8,7 @@
   // workers.dev and preview URLs would bypass Access, so both stay off.
   "workers_dev": false,
   "preview_urls": false,
-  "routes": [{ "pattern": "ping.joakososa.dev", "custom_domain": true }],
+  "routes": [{ "pattern": "libreta.joakososa.dev", "custom_domain": true }],
 
   // The PWA. Static files are served directly; only /api/* and the MCP endpoint run the Worker.
   "assets": {
@@ -20,8 +20,8 @@
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "ping",
-      "database_id": "9a0fefef-30ef-4750-8af5-26747ee70772",
+      "database_name": "libreta",
+      "database_id": "eea1aef5-9fd0-4d3f-abba-2bd776b42cfb",
       "migrations_dir": "migrations"
     }
   ],
