@@ -32,6 +32,7 @@
     "@cloudflare/vitest-plugin": "^1.9.1",
     "@playwright/test": "^1.65.1",
     "@types/node": "^26.6.7",
+    "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^4.1.12",
     "wrangler": "^4.167.0",
