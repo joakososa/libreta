@@ -349,8 +349,10 @@ test.describe("manual order, time and due date", () => {
 
     // Drag C above B.
     const grip = card(page, `${tag} C`).getByLabel("Arrastrar para reordenar");
-    await card(page, `${tag} B`).scrollIntoViewIfNeeded();
+    // Centre C, so B (right above it) is on screen too, wherever the section falls in the week.
+    await card(page, `${tag} C`).evaluate((el) => el.scrollIntoView({ block: "center" }));
     await expect(grip).toBeInViewport();
+    await expect(card(page, `${tag} B`)).toBeInViewport();
     const from = (await grip.boundingBox())!;
     const to = (await card(page, `${tag} B`).boundingBox())!;
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);

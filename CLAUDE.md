@@ -82,6 +82,7 @@ Commits in a PR follow that order (tests commit, then implementation commit) whe
 | `docs/decisions/` | ADRs (see index below) |
 | `docs/openapi.yaml` | API contract (OpenAPI 3.1, ADR-0014); every test call is checked against it |
 | `docs/db-schema.md` | Database schema and its rules |
+| `docs/migrations/` | One-time data migrations into this system: field mapping and numbered rules (`MIG-*`) the import tests follow |
 | `README.md` | Overview, development commands, one-time setup in Cloudflare |
 
 ## 3. ADR index
@@ -114,9 +115,12 @@ Commits in a PR follow that order (tests commit, then implementation commit) whe
 | 5 | PWA: Proyectos tab, project page, counters, star (`PRJ-*` UI) | Done (2026-12-07, #5) |
 | 6 | Capture: install, Android share target, offline queue for cards and projects (`CAP-*`) | Done (2026-12-07, #6) |
 | 7 | MCP connector tools for cards and projects (spec + code) | Done (2026-12-07, #7) |
-| 7b | Remove the template's notes API, spec, tests and table (nothing uses them after 4 and 7) | Open |
-| 8 | Import from the artifact (spec + script; mapping kept in the private context repo) | After 3 |
-| 9 | Setup in Cloudflare (Joaquin, README) + first deploy + import + a week side by side | After 6–8 |
+| 8 | Remove the template's notes API, spec, tests and table (nothing uses them after 4 and 7) | Done (2026-12-07, #8) |
+| 9 | Migration contract for the import from the artifact (`docs/migrations/0001-libreta-artifact.md`) | Open |
+| 10 | Import script + tests (`MIG-*`); inputs and output kept in the private context repo | After 9 |
+| 11 | Setup in Cloudflare (Joaquin, README) + first deploy + import + a week side by side | After 10 |
+
+Plan numbers are the GitHub PR numbers. If a row needs two PRs, split it here before opening them.
 
 ## 5. Commands
 
