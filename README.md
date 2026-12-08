@@ -50,11 +50,12 @@ The same steps as `ping`, for the new names. Everything is done in the dashboard
 3. **Deploy on merge (Workers Builds):** Workers & Pages → Create → Import a repository → `joakososa/libreta`.
    - Build command `npm run check`; deploy command `npm run deploy` (applies the D1 migrations, then deploys);
      production branch `main`.
-   - **Non-production branch deploy command: `npx wrangler versions upload`** (uploads a version with no traffic and
-     no URL; never touches the database). Do not use `npx wrangler preview`.
-   - Leave "Protect with Cloudflare Access" for previews off: workers.dev and preview URLs are disabled.
-   - No Cloudflare token is stored in GitHub. If the deploy cannot apply migrations, give the build's API token D1
-     edit permission (Settings → Build).
+   - **Enable Preview builds: off** (leave the Preview command as it is; it is not used). For a new Worker the
+     Preview command must run `npx wrangler preview`, which needs a `previews` block and creates public preview URLs
+     that bypass Access. GitHub CI already tests every branch; only `main` is deployed.
+   - **API token** (Advanced settings): **Create new token**, one per system, so revoking it never breaks `ping` or
+     the site. Cloudflare creates it with the permissions the deploy needs, D1 Storage (edit) included, so the
+     migrations apply. No Cloudflare token is stored in GitHub.
    - The first build creates the Worker. Until step 4 is done, `/api` answers 500 on purpose (fails closed).
 4. **Worker secrets** (Workers & Pages → libreta → Settings → Variables and Secrets, type *Secret*):
    `POLICY_AUD` = the AUD tag, `ALLOWED_EMAIL` = Joaquin's email. Secrets are kept across deploys.
