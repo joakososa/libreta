@@ -199,6 +199,10 @@ function splitLinks(raw: string): { text: string; found: Link[] } {
   return { text: rest === "" ? siteName(found[0]!.url) : rest, found };
 }
 
+/** The field rules above, for the import script (docs/migrations/0001-libreta-artifact.md, MIG-02/MIG-03), so
+ * imported cards obey exactly what the API enforces. Each throws on a value the API would refuse. */
+export const cardRules = { text, checkTextLength, note, link, links: checkLinksCount, date, time, position, splitLinks };
+
 // ---- Reads ------------------------------------------------------------------------------------------------------
 
 /** Every card, in any state, oldest first (listCards in docs/openapi.yaml). */

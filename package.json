@@ -5,11 +5,12 @@
   "scripts": {
     "dev": "wrangler dev",
     "types": "wrangler types --strict-vars=false",
-    "typecheck": "tsc && tsc -p e2e",
+    "typecheck": "tsc && tsc -p e2e && tsc -p scripts",
     "test": "vitest run",
     "check": "npm run typecheck && npm test",
     "db:migrate:local": "wrangler d1 migrations apply DB --local",
     "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
+    "import:artifact": "tsx scripts/import-artifact/cli.ts",
     "deploy": "wrangler d1 migrations apply DB --remote && wrangler deploy",
     "test:e2e": "playwright test"
   },
@@ -32,6 +33,7 @@
     "@cloudflare/vitest-plugin": "^1.9.1",
     "@playwright/test": "^1.65.1",
     "@types/node": "^26.6.7",
+    "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^4.1.12",
     "wrangler": "^4.167.0",

@@ -116,8 +116,8 @@ Commits in a PR follow that order (tests commit, then implementation commit) whe
 | 6 | Capture: install, Android share target, offline queue for cards and projects (`CAP-*`) | Done (2026-12-07, #6) |
 | 7 | MCP connector tools for cards and projects (spec + code) | Done (2026-12-07, #7) |
 | 8 | Remove the template's notes API, spec, tests and table (nothing uses them after 4 and 7) | Done (2026-12-07, #8) |
-| 9 | Migration contract for the import from the artifact (`docs/migrations/0001-libreta-artifact.md`) | Open |
-| 10 | Import script + tests (`MIG-*`); inputs and output kept in the private context repo | After 9 |
+| 9 | Migration contract for the import from the artifact (`docs/migrations/0001-libreta-artifact.md`) | Done (2026-12-08, #9) |
+| 10 | Import script + tests (`MIG-*`); inputs and output kept in the private context repo | Open |
 | 11 | Setup in Cloudflare (Joaquin, README) + first deploy + import + a week side by side | After 10 |
 
 Plan numbers are the GitHub PR numbers. If a row needs two PRs, split it here before opening them.
@@ -130,4 +130,5 @@ npm run check     # typecheck + tests (required before every PR)
 npm run test:e2e  # browser tests of the PWA (Playwright; PW_CHROME_PATH=<chrome> to use an installed Chrome)
 npm run types     # regenerate worker-configuration.d.ts after changing wrangler.jsonc
 npm run dev       # local server; /api answers 500 locally on purpose (Access not configured)
+npm run import:artifact -- <export.json> <projects.md> <out.sql>   # one-time import SQL (docs/migrations/0001)
 ```
