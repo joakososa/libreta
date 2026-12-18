@@ -50,6 +50,7 @@ let openProject = null; // id of the project whose page is open in Proyectos (PR
 let projectForm = null; // { id } editing a project, or { parentId } creating a sub-project
 let archivedOpen = false; // the "Archivados" list in Proyectos is unfolded (PRJ-12)
 let badge = null; // the projects counter's list is open: "hover" or "click" (PRJ-14)
+let pilaFilter = null; // PRJ-34: the Pila shows only this project's subtree ("" = cards without a project); kept until the app closes
 let query = "";
 let editing = null; // id of the card open in the full editor
 let inline = null; // { id, field } being edited in place
@@ -552,13 +553,28 @@ function renderSemana() {
 }
 
 function renderPila() {
-  const pila = cards.filter((c) => c.state === "backlog");
-  const undated = [...pendingFor("backlog"), ...pila.filter((c) => !c.dueDate).sort(byPosition(oldest))];
-  if (!pila.length && !undated.length) {
+  const all = cards.filter((c) => c.state === "backlog");
+  const waiting = pendingFor("backlog");
+  if (!all.length && !waiting.length) {
     return empty("La Pila está vacía.", " Acá va todo lo pendiente que no es de esta semana.");
   }
+  // PRJ-34: a project chosen in the badge list narrows the Pila to it and its sub-projects.
+  const filterProject = pilaFilter ? findProject(pilaFilter) : null;
+  if (pilaFilter && (!filterProject || hiddenProject(filterProject))) pilaFilter = null;
+  const ids = filterProject ? subtree(filterProject.id) : null;
+  const keep = (c) => pilaFilter === null || (pilaFilter === "" ? !c.projectId : ids.has(c.projectId));
+  const pila = all.filter(keep);
+  const undated = [...waiting.filter(keep), ...pila.filter((c) => !c.dueDate).sort(byPosition(oldest))];
+  let html = badgeHtml(all, { filter: true });
+  if (pilaFilter !== null) {
+    const shown = pila.length + waiting.filter(keep).length;
+    const name = filterProject ? filterProject.name : "Sin proyecto";
+    html += `<div class="pfilter"><span>Filtrando: <strong>${esc(name)}</strong></span><button type="button" class="pfilter-x" data-pfilter-clear aria-label="Quitar filtro">✕</button></div>
+      <p class="hint pfilter-hint">${shown} de ${all.length + waiting.length} tarjetas</p>`;
+    if (!shown) return html + empty("Nada acá.", " No hay tarjetas de este proyecto en la Pila.");
+  }
   return (
-    badgeHtml(pila) +
+    html +
     section("Con fecha límite", pila.filter((c) => c.dueDate).sort(byPosition(byDue)), "pila:fecha") +
     section("Sin fecha", undated, "pila:sin")
   );
@@ -587,9 +603,18 @@ function renderProyectos() {
 
 function projectFormHtml(p) {
   const top = !p.parentId;
-  const colors = Object.entries(COLOR_LABEL)
-    .map(([value, label]) => `<option value="${value}" ${p.color === value ? "selected" : ""}>${esc(label)}</option>`)
-    .join("");
+  // PRJ-25: the palette as named circles; a sub-project can also follow its parent.
+  const swatch = (value, label, colour, extra = "") =>
+    `<label class="swatch${extra}" style="background: var(--pc-${colour})" title="${esc(label)}"><input type="radio" name="color" value="${value}" aria-label="${esc(label)}" ${(p.color ?? "") === value ? "checked" : ""}></label>`;
+  const parentColour = top ? null : colorOf(findProject(p.parentId)) ?? "none";
+  const inherit = top
+    ? ""
+    : `<div class="swatch-inherit">${swatch("", "Igual que el padre", parentColour, " inherit")}<span aria-hidden="true">Igual que el padre</span></div>`;
+  const chosen = p.color ? COLOR_LABEL[p.color] : top ? "" : "Igual que el padre";
+  const colors = `<fieldset class="colors full" role="radiogroup" aria-label="Color">
+      <legend class="color-legend">Color · <span class="color-name">${esc(chosen)}</span></legend>
+      ${inherit}<div class="swatches">${Object.entries(COLOR_LABEL).map(([value, label]) => swatch(value, label, value)).join("")}</div>
+    </fieldset>`;
   const below = subtree(p.id);
   const parents = tree()
     .filter(({ project }) => !below.has(project.id) && !project.pending)
@@ -598,7 +623,7 @@ function projectFormHtml(p) {
   return `<form class="editor" data-pform="${esc(p.id)}">
     <label class="full">Nombre<input name="name" value="${esc(p.name)}" maxlength="80" required></label>
     <label class="full">Descripción<textarea name="description" maxlength="2000">${esc(p.description)}</textarea></label>
-    <label>Color<select name="color" aria-label="Color">${top ? "" : `<option value="" ${p.color ? "" : "selected"}>Igual que el padre</option>`}${colors}</select></label>
+    ${colors}
     <label>Dentro de<select name="parentId" aria-label="Dentro de"><option value="">Ninguno (arriba de todo)</option>${parents}</select></label>
     <div class="actions full"><button class="primary" type="submit">Guardar</button><button type="button" class="ghost" data-pact="close">Cancelar</button></div>
   </form>`;
@@ -650,7 +675,7 @@ function renderProjectPage(p) {
  * PRJ-13/14: how many top-level projects have cards in this tab, and a list of them on tap or hover.
  * Archived projects (and their cards) are left out.
  */
-function badgeHtml(list) {
+function badgeHtml(list, { filter = false } = {}) {
   const counted = list.filter((c) => {
     const p = findProject(c.projectId);
     return p && !hiddenProject(p);
@@ -663,21 +688,32 @@ function badgeHtml(list) {
   const tops = [...new Set(counted.map((c) => topOf(findProject(c.projectId))))]
     .map((p) => ({ p, n: countIn(p) }))
     .sort((a, b) => b.n - a.n || byName(a.p, b.p));
-  const row = (p, n, depth, tag = "div") =>
-    `<${tag} class="pop-row" data-depth="${depth}" style="--depth: ${depth}">${dot(p)}<span class="pname">${esc(p.name)}</span><span class="pcount">${n}</span></${tag}>`;
+  const inner = (p, n) => `${dot(p)}<span class="pname">${esc(p.name)}</span><span class="pcount">${n}</span>`;
+  // PRJ-34: in the Pila each line is a button that filters; the arrow of a line with sub-projects still unfolds them.
+  const pick = (p, n, depth) =>
+    `<button type="button" class="pop-row pop-pick" data-pfilter="${esc(p.id)}" aria-label="Filtrar: ${esc(p.name)}" data-depth="${depth}" style="--depth: ${depth}">${inner(p, n)}</button>`;
+  const row = (p, n, depth) =>
+    filter ? pick(p, n, depth) : `<div class="pop-row" data-depth="${depth}" style="--depth: ${depth}">${inner(p, n)}</div>`;
+  const head = (p, n) =>
+    filter
+      ? `<summary class="pop-sum"><span class="pop-toggle" aria-hidden="true"></span>${pick(p, n, 0)}</summary>`
+      : `<summary class="pop-row" data-depth="0" style="--depth: 0">${inner(p, n)}</summary>`;
   const rows = tops
     .map(({ p, n }) => {
       const subs = tree(p.id)
         .map(({ project, depth }) => ({ project, depth: depth + 1, n: countIn(project) }))
         .filter((x) => x.n > 0);
       if (!subs.length) return row(p, n, 0);
-      return `<details>${row(p, n, 0, "summary")}${subs.map((x) => row(x.project, x.n, x.depth)).join("")}</details>`;
+      return `<details>${head(p, n)}${subs.map((x) => row(x.project, x.n, x.depth)).join("")}</details>`;
     })
     .join("");
   const none = list.filter((c) => !c.projectId && !c.pending).length;
+  const noneLine = filter
+    ? `<button type="button" class="pop-none pop-pick" data-pfilter="" aria-label="Filtrar: Sin proyecto">Sin proyecto: ${none}</button>`
+    : `<div class="pop-none">Sin proyecto: ${none}</div>`;
   return `<div class="pbar"><div class="pbadge-wrap">
     <button type="button" class="pbadge" aria-expanded="${badge ? "true" : "false"}">${plural(tops.length, "proyecto", "proyectos")}</button>
-    <div class="ppop"${badge ? "" : " hidden"}>${rows}<div class="pop-none">Sin proyecto: ${none}</div></div>
+    <div class="ppop"${badge ? "" : " hidden"}>${rows}${noneLine}</div>
   </div></div>`;
 }
 
@@ -706,12 +742,33 @@ function renderArchivo() {
 
 function renderSearch() {
   const q = fold(query);
-  const hay = (c) => fold([c.text, c.note, ...(c.links ?? []).flatMap((l) => [l.title, l.url])].join(" ")).includes(q);
+  const projectNames = (c) => {
+    const p = findProject(c.projectId);
+    return p ? pathOf(p) : [];
+  };
+  const hay = (c) => fold([c.text, c.note, ...(c.links ?? []).flatMap((l) => [l.title, l.url]), ...projectNames(c)].join(" ")).includes(q);
   const found = cards.filter(hay);
   if (!found.length) return empty("Sin resultados.", ` No hay nada que diga «${query}».`);
   return Object.keys(STATE_LABEL)
     .map((s) => section(STATE_LABEL[s], found.filter((c) => c.state === s).sort(oldest), null))
     .join("");
+}
+
+/** PRJ-33: in Proyectos the box looks through projects (name and description), grouped; a result opens its page. */
+function renderProjectSearch() {
+  const q = fold(query);
+  const found = projects.filter((p) => !p.pending && fold(`${p.name} ${p.description ?? ""}`).includes(q));
+  if (!found.length) return empty("Sin resultados.", ` Ningún proyecto dice «${query}».`);
+  const byPath = (a, b) => pathOf(a).join(" › ").localeCompare(pathOf(b).join(" › "), "es", { sensitivity: "base" });
+  const group = (title, list) =>
+    list.length
+      ? `<div class="sec"><h3>${esc(title)}</h3></div><div class="presults">${list
+          .sort(byPath)
+          .map((p) => `<button type="button" class="presult" data-project="${esc(p.id)}">${dot(p)}<span>${esc(pathOf(p).join(" › "))}</span></button>`)
+          .join("")}</div>`
+      : "";
+  // "Completados" joins these groups when projects can be completed (PRJ-30, PR 18).
+  return group("Activos", found.filter((p) => !hiddenProject(p))) + group("Archivados", found.filter(hiddenProject));
 }
 
 function renderSoon() {
@@ -761,14 +818,16 @@ function draw() {
         ? `Anotá en ${ADD_TO[tab]}…`
         : "Elegí otra pestaña para anotar";
   $("#add-btn").textContent = host ? "Agregar" : "Anotar";
+  $("#search-input").placeholder = tab === "proyectos" ? "Buscar proyectos…" : "Buscar en toda la libreta…"; // PRJ-33
   for (const b of document.querySelectorAll("nav.tabs button")) {
-    b.setAttribute("aria-selected", String(!query && b.dataset.tab === tab));
+    b.setAttribute("aria-selected", String((!query || tab === "proyectos") && b.dataset.tab === tab));
   }
   const count = (n) => (n ? String(n) : "");
   $("#c-inbox").textContent = count(cards.filter((c) => c.state === "inbox").length + pendingFor("inbox").length);
   $("#c-hoy").textContent = count(cards.filter(inHoy).length + pendingFor("week", todayISO()).length);
   $("#c-semana").textContent = count(cards.filter((c) => c.state === "week" && !inHoy(c)).length + pendingFor("week", null).length);
   $("#c-pila").textContent = count(cards.filter((c) => c.state === "backlog").length + pendingFor("backlog").length);
+  $("#c-proyectos").textContent = count(tree().filter(({ depth }) => depth === 0).length); // PRJ-35
   renderSoon();
   const views = {
     inbox: renderInbox,
@@ -779,7 +838,7 @@ function draw() {
     referencias: renderReferencias,
     archivo: renderArchivo,
   };
-  $("#view").innerHTML = query ? renderSearch() : views[tab]();
+  $("#view").innerHTML = !query ? views[tab]() : tab === "proyectos" ? renderProjectSearch() : renderSearch();
   markEnds();
   fitChips();
 }
@@ -1191,6 +1250,18 @@ document.addEventListener("click", (event) => {
   // PRJ-14: the counter's list opens on tap and closes on a tap outside it.
   if (event.target.closest(".pbadge")) return setBadge(badge === "click" ? null : "click");
   if (badge && !event.target.closest(".ppop")) setBadge(null);
+  const pf = event.target.closest("[data-pfilter]");
+  if (pf) {
+    event.preventDefault(); // inside a <summary>: filter, do not unfold
+    pilaFilter = pf.dataset.pfilter; // PRJ-34
+    badge = null;
+    draw();
+    return window.scrollTo(0, 0);
+  }
+  if (event.target.closest("[data-pfilter-clear]")) {
+    pilaFilter = null;
+    return draw();
+  }
 
   const toProject = event.target.closest("[data-project]");
   if (toProject) {
@@ -1475,6 +1546,14 @@ $("#search-input").addEventListener("input", (event) => {
     editing = null;
     draw();
   }, 120);
+});
+
+// PRJ-25: the chosen colour's name beside the label.
+document.addEventListener("change", (event) => {
+  const radio = event.target.closest?.('form[data-pform] input[name="color"]');
+  if (!radio) return;
+  const name = radio.closest("fieldset").querySelector(".color-name");
+  name.textContent = radio.getAttribute("aria-label");
 });
 
 // ---------- choosing a project in one tap (PRJ-27) ----------
