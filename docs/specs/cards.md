@@ -4,8 +4,8 @@
 - Implements: ADR-0005 (Optimistic concurrency with an integer `version`), ADR-0006 (Soft delete and audit log),
   ADR-0007 (Idempotent creation with client-generated ids)
 - Related: views (`docs/specs/views.md`), projects (`docs/specs/projects.md`), capture from Android and offline
-  (`docs/specs/capture.md`), weekly report (`docs/specs/report.md`), ADR-0015 (Daily job moves scheduled cards into
-  the week), ADR-0016 (Recurring cards spawn the next occurrence when done)
+  (`docs/specs/capture.md`), weekly report (`docs/specs/report.md`), ADR-0015 (Scheduled cards enter the week when read,
+  not by a job), ADR-0016 (Recurring cards spawn the next occurrence when done)
 - Changed 2026-12-18: CARD-05, CARD-11, CARD-15, CARD-16, CARD-19, CARD-26 (marked); new CARD-33 to CARD-44
 - Contract: `docs/openapi.yaml` (ADR-0014) · Schema: `docs/db-schema.md`
 - Tests: written in the implementation PRs, recorded in `docs/tests/cards.md`
@@ -118,7 +118,7 @@ in quotes, e.g. "Anotar".
 | Id | Requirement |
 | --- | --- |
 | CARD-33 | "Otra fecha…" in the day selector (CARD-11) and the editor's "Día" accept **any date** from today on. A card whose day is more than 6 days ahead waits in the **Pila as scheduled**: it shows the chip "para el 15 ene" and is listed under "Programadas" (VIEW-09). Choosing one of the next 7 days moves it to this week, as any card. The due date (CARD-23) stays a separate thing: when it must be done by, not when it is planned. If the chosen day is after the due date, the app warns "Queda después de la fecha límite (vence 10 ene)" and still lets you save. |
-| CARD-34 | A scheduled card **moves to this week by itself** when its day comes within the next 7 days: the next time the app opens it is in Esta semana on that day (VIEW-08), with "hoy" days in stage (CARD-12). Nobody has to move it (ADR-0015). |
+| CARD-34 | A scheduled card **moves to this week by itself** when its day comes within the next 7 days: the next time the app opens it is in Esta semana on that day (VIEW-08), with "hoy" days in stage (CARD-12). Nobody has to move it (CARD-35). |
 | CARD-35 | **Wherever the Libreta is read** (the app on any device, Claude through the connector), a Pila card whose day is within the next 7 days **is a this-week card** from 00:00 (Argentina time) of the first day it is within them, with its days in stage counted from that moment (CARD-12). This holds without anyone opening the app or moving the card, and it is the same for every reader. How the server achieves it is ADR-0015. |
 | CARD-36 | "Volver a la Pila" on a this-week card clears its day (CARD-05), so it is not scheduled; to postpone a card to a later date, choose "Otra fecha…" instead. |
 

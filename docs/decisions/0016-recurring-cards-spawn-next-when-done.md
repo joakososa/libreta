@@ -23,7 +23,7 @@ done.
   (ADR-0007); its `repeatOf` names the card it came from.
 - "Deshacer" (a done card going back to an open state) discards the card it created, if that one is still open
   (CARD-44). Nothing is deleted (ADR-0006).
-- The next card lands in this week or, scheduled, in the Pila, by the day rule of ADR-0015.
+- The next card lands in this week or, scheduled, in the Pila, by the day rule (CARD-26, ADR-0015).
 
 ## Consequences
 - `cards` gains `repeat_json` and `repeat_of`; the OpenAPI contract gains `repeat` and `repeatOf` (ADR-0014).

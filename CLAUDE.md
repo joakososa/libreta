@@ -103,7 +103,7 @@ Commits in a PR follow that order (tests commit, then implementation commit) whe
 | [0012](docs/decisions/0012-secret-scan-with-gitleaks.md) | Accepted (2026-11-29) | Every repo from the template scans its whole git history with a pinned gitleaks on every push |
 | [0013](docs/decisions/0013-mcp-connector-with-access-managed-oauth.md) | Accepted (2026-11-29) | MCP connector at stateless `POST /mcp`, authenticated by Access Managed OAuth on the same Access app; the Worker re-checks the same JWT |
 | [0014](docs/decisions/0014-api-contract-in-openapi.md) | Accepted (2026-12-07) | The API contract is `docs/openapi.yaml`, checked on every test call; behaviour rules a schema cannot say are requirements in the feature specs; no separate API spec |
-| [0015](docs/decisions/0015-daily-job-moves-scheduled-cards.md) | Proposed | A daily Cron Trigger (00:05 Argentina) moves Pila cards whose day is within 7 days into the week, audited as actor `cron` |
+| [0015](docs/decisions/0015-scheduled-cards-enter-the-week-when-read.md) | Proposed | Pila cards whose day is within 7 days are returned as this-week cards by one server function on every read; no cron job |
 | [0016](docs/decisions/0016-recurring-cards-spawn-next-when-done.md) | Proposed | A repeating card gets its next occurrence, created by the server, when it is marked done (or skipped); Deshacer discards it |
 
 ## 4. Plan
@@ -126,7 +126,7 @@ Commits in a PR follow that order (tests commit, then implementation commit) whe
 | 16 | PWA Proyectos tab: colour circles (PRJ-25), project count (PRJ-35), project search (PRJ-33), Pila filter (PRJ-34) | Planned |
 | 17 | Projects server: `kind`, `position`, `completedAt` (PRJ-36 to PRJ-40): migration, contract, API, MCP, audit | Planned |
 | 18 | PWA projects: priority (PRJ-28), maintenance (PRJ-29), complete and celebrate (PRJ-30, PRJ-32), en curso (PRJ-31); then the 6 "Mantenimiento …" projects are renamed and set to maintenance through the connector, with Joaquin's OK | Planned |
-| 19 | Scheduled dates: day rule (CARD-26), "Otra fecha…" (CARD-33, CARD-34, CARD-36), daily job (CARD-35, ADR-0015), Pila "Programadas" (VIEW-09) | Planned |
+| 19 | Scheduled dates: day rule (CARD-26), "Otra fecha…" (CARD-33, CARD-34, CARD-36), read-time rule (CARD-35, ADR-0015), Pila "Programadas" (VIEW-09) | Planned |
 | 20 | Repeating cards (CARD-37 to CARD-44, ADR-0016): server, MCP and PWA | Planned |
 | 21 | Weekly report tab (`REP-*`, VIEW-01, VIEW-18) | Planned |
 
