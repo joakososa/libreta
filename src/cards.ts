@@ -412,6 +412,54 @@ export async function updateCard(
   return { ok: false, error: "conflict", current };
 }
 
+/** PRJ-39: the Inbox, this-week and Pila cards of these projects. */
+export async function openCardsOf(db: D1Database, projectIds: string[]): Promise<Card[]> {
+  if (projectIds.length === 0) return [];
+  const { results } = await db
+    .prepare(
+      `SELECT * FROM cards WHERE state IN ('inbox', 'week', 'backlog')
+         AND project_id IN (${projectIds.map(() => "?").join(", ")}) ORDER BY created_at, id`,
+    )
+    .bind(...projectIds)
+    .all<CardRow>();
+  return results.map(fromRow);
+}
+
+/**
+ * PRJ-39: the statements that discard one card (state, day and time as CARD-26, CARD-30 and CARD-31 say for any
+ * change of state) with its audit row (CARD-32), for a caller's batch. `when` is a condition the caller's own
+ * write must meet for the card to change.
+ */
+export function discardStatements(
+  db: D1Database,
+  card: Card,
+  actor: Actor,
+  now: Date,
+  when: { sql: string; args: unknown[] },
+): D1PreparedStatement[] {
+  const ts = now.toISOString();
+  const after: Card = {
+    ...card,
+    state: "discarded",
+    stateSince: ts,
+    day: null,
+    time: null,
+    position: null,
+    updatedAt: ts,
+    version: card.version + 1,
+  };
+  return [
+    db
+      .prepare(
+        `UPDATE cards SET state = 'discarded', state_since = ?, day = NULL, time = NULL, position = NULL, updated_at = ?,
+           version = version + 1
+         WHERE id = ? AND version = ? AND ${when.sql}`,
+      )
+      .bind(ts, ts, card.id, card.version, ...when.args),
+    auditIfChanged(db, { changedAt: ts, actor, operation: "update", entity: "cards", entityId: card.id, before: card, after }),
+  ];
+}
+
 /** Column values in table order, from `id` to `project_id`. */
 function rowValues(card: Card) {
   return [

@@ -130,7 +130,7 @@ paths:
         "500": { $ref: "#/components/responses/ServerError" }
     post:
       operationId: createProject
-      summary: Creates a project (rules PRJ-16 to PRJ-20 in docs/specs/projects.md).
+      summary: Creates a project (rules PRJ-16 to PRJ-20 and its kind, PRJ-36, in docs/specs/projects.md).
       requestBody:
         required: true
         content:
@@ -167,7 +167,9 @@ paths:
   /api/projects/{id}:
     patch:
       operationId: updateProject
-      summary: Changes, moves, archives or restores a project (rules PRJ-17 to PRJ-19, PRJ-21 and PRJ-22).
+      summary: >
+        Changes, moves, archives, restores, completes or reopens a project, its kind and its priority (rules PRJ-17 to
+        PRJ-19, PRJ-21, PRJ-22 and PRJ-36 to PRJ-39).
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       requestBody:
@@ -183,8 +185,10 @@ paths:
               schema: { $ref: "#/components/schemas/Project" }
         "400":
           description: >
-            Invalid input; a parent that is unknown or archived, the project itself or one of its sub-projects
-            (PRJ-18); or no colour at the top level (PRJ-17). Nothing changed.
+            Invalid input; a parent that is unknown, archived or completed, the project itself or one of its
+            sub-projects (PRJ-18); no colour at the top level (PRJ-17); a kind that is not the parent's or a completed
+            project to maintenance (PRJ-36); a position for maintenance (PRJ-37); completing a maintenance, archived
+            or completed-parent project (PRJ-38). Nothing changed.
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
         "404": { $ref: "#/components/responses/NotFound" }
         "409":
@@ -332,6 +336,11 @@ components:
       type: string
       enum: [red, orange, amber, green, teal, cyan, blue, indigo, purple, pink]
 
+    Kind:
+      description: project has an end; maintenance never ends (PRJ-36).
+      type: string
+      enum: [project, maintenance]
+
     Project:
       type: object
       properties:
@@ -341,10 +350,13 @@ components:
         color: { oneOf: [{ $ref: "#/components/schemas/Color" }, { type: "null" }], description: null = same as the parent; never null at the top level (PRJ-17). }
         parentId: { oneOf: [{ $ref: "#/components/schemas/Uuid" }, { type: "null" }], description: null = top level. }
         archivedAt: { oneOf: [{ $ref: "#/components/schemas/Instant" }, { type: "null" }], description: Set when archived, with its sub-projects (PRJ-22); null = active. }
+        kind: { $ref: "#/components/schemas/Kind" }
+        position: { oneOf: [{ type: integer, minimum: 0 }, { type: "null" }], description: Priority among its siblings (PRJ-37); null = after those with one; always null for maintenance. }
+        completedAt: { oneOf: [{ $ref: "#/components/schemas/Instant" }, { type: "null" }], description: Set when completed, with its sub-projects (PRJ-38); null = not completed. }
         createdAt: { $ref: "#/components/schemas/Instant" }
         updatedAt: { $ref: "#/components/schemas/Instant" }
         version: { type: integer, minimum: 1, description: Starts at 1, +1 on every change (ADR-0005). }
-      required: [id, name, description, color, parentId, archivedAt, createdAt, updatedAt, version]
+      required: [id, name, description, color, parentId, archivedAt, kind, position, completedAt, createdAt, updatedAt, version]
       additionalProperties: false
 
     ProjectCreate:
@@ -354,7 +366,8 @@ components:
         name: { type: string, minLength: 1, maxLength: 80 }
         description: { type: string, maxLength: 2000 }
         color: { $ref: "#/components/schemas/Color", description: Optional; a top-level project without one gets one (PRJ-17). }
-        parentId: { oneOf: [{ $ref: "#/components/schemas/Uuid" }, { type: "null" }], description: An active project, or null for the top level. }
+        parentId: { oneOf: [{ $ref: "#/components/schemas/Uuid" }, { type: "null" }], description: An active (not archived, not completed) project, or null for the top level. }
+        kind: { $ref: "#/components/schemas/Kind", description: Optional; project by default. A sub-project takes its parent's, and another one is refused (PRJ-36). }
       required: [name]
       additionalProperties: false
 
@@ -368,6 +381,10 @@ components:
         color: { oneOf: [{ $ref: "#/components/schemas/Color" }, { type: "null" }], description: null = same as the parent; refused at the top level. }
         parentId: { oneOf: [{ $ref: "#/components/schemas/Uuid" }, { type: "null" }], description: Moves the project; null = top level. }
         archived: { type: boolean, description: true archives the project and its sub-projects; false restores them (PRJ-22). }
+        kind: { $ref: "#/components/schemas/Kind", description: Changes the kind of a top-level project and its whole subtree; refused on a sub-project unless it is its parent's, and for a completed project to maintenance (PRJ-36). }
+        position: { oneOf: [{ type: integer, minimum: 0 }, { type: "null" }], description: Priority among its siblings; refused (non-null) for maintenance (PRJ-37). }
+        completed: { type: boolean, description: true completes the project and its open sub-projects; false reopens them (PRJ-38). }
+        discardOpenCards: { type: boolean, description: Only with completed true; also discards the Inbox, this-week and Pila cards of the project and its subtree (PRJ-39). }
       required: [version]
       minProperties: 2
       additionalProperties: false

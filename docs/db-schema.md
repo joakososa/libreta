@@ -34,10 +34,14 @@ No `deleted_at`: a card is never deleted; `discarded` is its soft delete (ADR-00
 | `color` | TEXT NULL | palette name; NULL = same as the parent; never NULL at the top level (enforced in code) |
 | `parent_id` | TEXT NULL FK → `projects.id` | NULL = top level; never itself or one of its sub-projects (enforced in code) |
 | `archived_at` | TEXT NULL | soft archive (ADR-0006); NULL = active |
+| `kind` | TEXT NOT NULL DEFAULT 'project' CHECK | `project` or `maintenance`; a whole tree shares its top-level project's kind (PRJ-36, enforced in code) |
+| `position` | INTEGER NULL | priority among its siblings (PRJ-37); NULL = after those with one; always NULL for maintenance |
+| `completed_at` | TEXT NULL | ISO 8601 UTC; NULL = not completed (PRJ-38); never set on maintenance projects |
 | `created_at`, `updated_at` | TEXT NOT NULL | ISO 8601 UTC |
 | `version` | INTEGER NOT NULL DEFAULT 1 | ADR-0005 |
 
-Index `projects_parent (parent_id)`.
+Index `projects_parent (parent_id)`. `kind`, `position` and `completed_at` are added by
+`0005_project_kind_position_completion.sql` (existing projects become kind `project`, with no position).
 
 The template's `notes` table is dropped by `migrations/0004_drop_notes.sql`: nothing uses it once the app and the
 connector work with cards.

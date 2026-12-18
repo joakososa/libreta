@@ -1,5 +1,7 @@
-// Data access for `projects` (docs/specs/projects.md, server rules PRJ-16 to PRJ-24). Shared by every actor, like cards.
+// Data access for `projects` (docs/specs/projects.md, server rules PRJ-16 to PRJ-24 and PRJ-36 to PRJ-40). Shared by
+// every actor, like cards.
 
+import { discardStatements, openCardsOf } from "./cards";
 import { auditIfChanged, type Actor } from "./core/audit";
 
 export const NAME_MAX = 80;
@@ -7,6 +9,9 @@ export const DESCRIPTION_MAX = 2000;
 /** Fixed palette (PRJ-01); the app maps each name to shades readable in light and dark mode. */
 export const PALETTE = ["red", "orange", "amber", "green", "teal", "cyan", "blue", "indigo", "purple", "pink"] as const;
 export type Color = (typeof PALETTE)[number];
+/** PRJ-36: a project has an end; maintenance never ends. */
+export const KINDS = ["project", "maintenance"] as const;
+export type Kind = (typeof KINDS)[number];
 
 export interface Project {
   id: string;
@@ -15,6 +20,9 @@ export interface Project {
   color: Color | null;
   parentId: string | null;
   archivedAt: string | null;
+  kind: Kind;
+  position: number | null;
+  completedAt: string | null;
   createdAt: string;
   updatedAt: string;
   version: number;
@@ -27,6 +35,9 @@ interface ProjectRow {
   color: Color | null;
   parent_id: string | null;
   archived_at: string | null;
+  kind: Kind;
+  position: number | null;
+  completed_at: string | null;
   created_at: string;
   updated_at: string;
   version: number;
@@ -39,6 +50,9 @@ const fromRow = (row: ProjectRow): Project => ({
   color: row.color,
   parentId: row.parent_id,
   archivedAt: row.archived_at,
+  kind: row.kind,
+  position: row.position,
+  completedAt: row.completed_at,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
   version: row.version,
@@ -71,6 +85,12 @@ function validDescription(value: unknown): string | { message: string } {
   return trimmed;
 }
 
+const isKind = (value: unknown): value is Kind => typeof value === "string" && (KINDS as readonly string[]).includes(value);
+const isPosition = (value: unknown): value is number | null =>
+  value === null || (typeof value === "number" && Number.isInteger(value) && value >= 0);
+/** PRJ-18, PRJ-32: a parent must be neither archived nor completed. */
+const isActive = (p: Project | undefined): p is Project => !!p && p.archivedAt === null && p.completedAt === null;
+
 const isColor = (value: unknown): value is Color => typeof value === "string" && (PALETTE as readonly string[]).includes(value);
 
 const sameName = (a: string, b: string) => a.toLocaleLowerCase("es") === b.toLocaleLowerCase("es");
@@ -102,6 +122,15 @@ function leastUsedColor(all: Project[], exceptId?: string): Color {
 const siblingHasName = (all: Project[], parentId: string | null, name: string, exceptId?: string) =>
   all.some((p) => p.id !== exceptId && p.parentId === parentId && sameName(p.name, name));
 
+/** The parents of `p`, nearest first. */
+function ancestors(all: Project[], p: Project): Project[] {
+  const out: Project[] = [];
+  for (let x = all.find((q) => q.id === p.parentId); x && !out.includes(x); x = all.find((q) => q.id === x!.parentId)) {
+    out.push(x);
+  }
+  return out;
+}
+
 /** Every project below `id`, at any depth. */
 function descendants(all: Project[], id: string): Project[] {
   const out: Project[] = [];
@@ -121,12 +150,18 @@ function descendants(all: Project[], id: string): Project[] {
 // ---- Writes -----------------------------------------------------------------------------------------------------
 
 /** Creates a project (PRJ-16 to PRJ-20). Idempotent by id (ADR-0007). */
+const CREATABLE = ["id", "name", "description", "color", "parentId", "kind"];
+
 export async function createProject(
   db: D1Database,
-  input: { id?: unknown; name?: unknown; description?: unknown; color?: unknown; parentId?: unknown },
+  input: { id?: unknown; name?: unknown; description?: unknown; color?: unknown; parentId?: unknown; kind?: unknown },
   actor: Actor,
   now: Date = new Date(),
 ): Promise<ProjectResult> {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return invalid("body must be an object");
+  const extra = Object.keys(input).filter((k) => !CREATABLE.includes(k));
+  if (extra.length > 0) return invalid(`cannot set: ${extra.join(", ")}`);
+  if (input.kind !== undefined && !isKind(input.kind)) return invalid(`kind must be one of: ${KINDS.join(", ")}`);
   let id: string;
   if (input.id === undefined) id = crypto.randomUUID();
   else if (isUuid(input.id)) id = input.id.toLowerCase();
@@ -153,10 +188,13 @@ export async function createProject(
   }
 
   const all = await listProjects(db);
-  if (parentId !== null) {
-    const parent = all.find((p) => p.id === parentId);
-    if (!parent || parent.archivedAt !== null) return invalid("parentId must be an existing, active project");
+  const parent = parentId === null ? undefined : all.find((p) => p.id === parentId);
+  if (parentId !== null && !isActive(parent)) return invalid("parentId must be an existing, active project");
+  // PRJ-36: a sub-project has its parent's kind.
+  if (parent && input.kind !== undefined && input.kind !== parent.kind) {
+    return invalid("a sub-project has the kind of its parent");
   }
+  const kind: Kind = parent ? parent.kind : ((input.kind as Kind | undefined) ?? "project");
   if (siblingHasName(all, parentId, name)) {
     return { ok: false, error: "name_taken", message: "Another project with the same parent has that name" };
   }
@@ -170,6 +208,9 @@ export async function createProject(
     color,
     parentId,
     archivedAt: null,
+    kind,
+    position: null, // PRJ-37: a new project goes last
+    completedAt: null,
     createdAt: ts,
     updatedAt: ts,
     version: 1,
@@ -178,11 +219,11 @@ export async function createProject(
   const [insert] = await db.batch([
     db
       .prepare(
-        `INSERT OR IGNORE INTO projects (id, name, description, color, parent_id, archived_at, created_at, updated_at,
-           version)
-         VALUES (?, ?, ?, ?, ?, NULL, ?, ?, 1)`,
+        `INSERT OR IGNORE INTO projects (id, name, description, color, parent_id, archived_at, kind, position,
+           completed_at, created_at, updated_at, version)
+         VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, NULL, ?, ?, 1)`,
       )
-      .bind(id, name, description, color, parentId, ts, ts),
+      .bind(id, name, description, color, parentId, kind, ts, ts),
     auditIfChanged(db, { changedAt: ts, actor, operation: "create", entity: "projects", entityId: id, before: null, after: project }),
   ]);
   if (insert?.meta.changes === 1) return { ok: true, value: project, created: true };
@@ -194,9 +235,12 @@ export async function createProject(
   return { ok: false, error: "not_found" };
 }
 
-const EDITABLE = ["name", "description", "color", "parentId", "archived"] as const;
+const EDITABLE = ["name", "description", "color", "parentId", "archived", "kind", "position", "completed", "discardOpenCards"] as const;
 
-/** Partial update, move and archive (PRJ-17, PRJ-18, PRJ-21, PRJ-22). */
+/**
+ * Partial update, move, archive, kind, priority and completion (PRJ-17, PRJ-18, PRJ-21, PRJ-22, PRJ-36 to PRJ-39).
+ * Every project that changes with it (its subtree) and every card it discards is written in the same transaction.
+ */
 export async function updateProject(
   db: D1Database,
   id: string,
@@ -232,6 +276,13 @@ export async function updateProject(
     return invalid("parentId must be a UUID or null");
   }
   if (has("archived") && typeof input.archived !== "boolean") return invalid("archived must be true or false");
+  if (has("kind") && !isKind(input.kind)) return invalid(`kind must be one of: ${KINDS.join(", ")}`);
+  if (has("position") && !isPosition(input.position)) return invalid("position must be an integer >= 0 or null");
+  if (has("completed") && typeof input.completed !== "boolean") return invalid("completed must be true or false");
+  if (has("discardOpenCards")) {
+    if (typeof input.discardOpenCards !== "boolean") return invalid("discardOpenCards must be true or false");
+    if (input.completed !== true) return invalid("discardOpenCards only goes with completed: true");
+  }
 
   const all = await listProjects(db);
   const before = all.find((p) => p.id === id);
@@ -239,13 +290,14 @@ export async function updateProject(
   if (before.version !== input.version) return { ok: false, error: "conflict", current: before };
 
   const parentId = has("parentId") ? (input.parentId === null ? null : (input.parentId as string).toLowerCase()) : before.parentId;
+  const moved = parentId !== before.parentId;
   const below = descendants(all, id);
-  if (parentId !== before.parentId && parentId !== null) {
+  const parent = parentId === null ? undefined : all.find((p) => p.id === parentId);
+  if (moved && parentId !== null) {
     if (parentId === id || below.some((p) => p.id === parentId)) {
       return invalid("a project cannot be moved under itself or under one of its sub-projects");
     }
-    const parent = all.find((p) => p.id === parentId);
-    if (!parent || parent.archivedAt !== null) return invalid("parentId must be an existing, active project");
+    if (!isActive(parent)) return invalid("parentId must be an existing, active project");
   }
 
   let color: Color | null = has("color") ? (input.color as Color | null) : before.color;
@@ -255,13 +307,42 @@ export async function updateProject(
   }
 
   const nextName = name ?? before.name;
-  if ((nextName !== before.name || parentId !== before.parentId) && siblingHasName(all, parentId, nextName, id)) {
+  if ((nextName !== before.name || moved) && siblingHasName(all, parentId, nextName, id)) {
     return { ok: false, error: "name_taken", message: "Another project with the same parent has that name" };
+  }
+
+  // PRJ-36: a whole tree has its top-level project's kind.
+  let kind: Kind = has("kind") ? (input.kind as Kind) : before.kind;
+  if (parent) {
+    if (has("kind") && input.kind !== parent.kind) return invalid("a sub-project has the kind of its parent");
+    kind = parent.kind;
   }
 
   const ts = now.toISOString();
   let archivedAt = before.archivedAt;
   if (has("archived")) archivedAt = input.archived ? (before.archivedAt ?? ts) : null;
+
+  // PRJ-38: completing and reopening.
+  let completedAt = before.completedAt;
+  if (input.completed === true) {
+    if (kind === "maintenance") return invalid("a maintenance project is never completed");
+    if (archivedAt !== null) return invalid("an archived project cannot be completed");
+    if ((parent ? [parent, ...ancestors(all, parent)] : []).some((p) => p.completedAt !== null)) {
+      return invalid("a project whose parent is completed cannot be completed on its own");
+    }
+    completedAt = before.completedAt ?? ts;
+  } else if (input.completed === false) {
+    completedAt = null;
+  }
+  if (kind === "maintenance" && [{ completedAt }, ...below].some((p) => p.completedAt !== null)) {
+    return invalid("a completed project cannot become maintenance");
+  }
+
+  // PRJ-37: moving clears the priority unless one is sent; maintenance projects have none.
+  const position = has("position") ? (input.position as number | null) : moved ? null : before.position;
+  if (kind === "maintenance" && position !== null) {
+    if (has("position")) return invalid("maintenance projects have no position");
+  }
 
   const after: Project = {
     ...before,
@@ -270,6 +351,9 @@ export async function updateProject(
     color,
     parentId,
     archivedAt,
+    kind,
+    position: kind === "maintenance" ? null : position,
+    completedAt,
     updatedAt: ts,
     version: before.version + 1,
   };
@@ -277,33 +361,57 @@ export async function updateProject(
   const statements: D1PreparedStatement[] = [
     db
       .prepare(
-        `UPDATE projects SET name = ?, description = ?, color = ?, parent_id = ?, archived_at = ?, updated_at = ?,
-           version = version + 1
+        `UPDATE projects SET name = ?, description = ?, color = ?, parent_id = ?, archived_at = ?, kind = ?, position = ?,
+           completed_at = ?, updated_at = ?, version = version + 1
          WHERE id = ? AND version = ?`,
       )
-      .bind(after.name, after.description, after.color, after.parentId, after.archivedAt, ts, id, before.version),
+      .bind(after.name, after.description, after.color, after.parentId, after.archivedAt, after.kind, after.position,
+        after.completedAt, ts, id, before.version),
     auditIfChanged(db, { changedAt: ts, actor, operation: "update", entity: "projects", entityId: id, before, after }),
   ];
+  // The rest of the batch only applies if this project's own update did (someone else may have written first).
+  const mainApplied = { sql: "EXISTS (SELECT 1 FROM projects WHERE id = ? AND version = ? AND updated_at = ?)", args: [id, after.version, ts] };
 
-  // PRJ-22: archiving and restoring carry the whole subtree with them.
-  if (has("archived")) {
-    const changing = below.filter((p) => (input.archived ? p.archivedAt === null : p.archivedAt !== null));
-    for (const sub of changing) {
-      const subAfter: Project = { ...sub, archivedAt: input.archived ? ts : null, updatedAt: ts, version: sub.version + 1 };
-      statements.push(
-        db
-          .prepare("UPDATE projects SET archived_at = ?, updated_at = ?, version = version + 1 WHERE id = ? AND version = ?")
-          .bind(subAfter.archivedAt, ts, sub.id, sub.version),
-        auditIfChanged(db, {
-          changedAt: ts,
-          actor,
-          operation: "update",
-          entity: "projects",
-          entityId: sub.id,
-          before: sub,
-          after: subAfter,
-        }),
-      );
+  // The subtree follows: archiving and restoring (PRJ-22), kind (PRJ-36, PRJ-37), completing and reopening (PRJ-38).
+  for (const sub of below) {
+    const next: Project = { ...sub };
+    if (has("archived")) {
+      if (input.archived && sub.archivedAt === null) next.archivedAt = ts;
+      if (!input.archived && sub.archivedAt !== null) next.archivedAt = null;
+    }
+    next.kind = kind;
+    if (kind === "maintenance") next.position = null;
+    if (input.completed === true && sub.completedAt === null && sub.archivedAt === null) next.completedAt = ts;
+    if (input.completed === false) next.completedAt = null;
+    const changed = next.archivedAt !== sub.archivedAt || next.kind !== sub.kind || next.position !== sub.position ||
+      next.completedAt !== sub.completedAt;
+    if (!changed) continue;
+    const subAfter: Project = { ...next, updatedAt: ts, version: sub.version + 1 };
+    statements.push(
+      db
+        .prepare(
+          `UPDATE projects SET archived_at = ?, kind = ?, position = ?, completed_at = ?, updated_at = ?,
+             version = version + 1
+           WHERE id = ? AND version = ? AND ${mainApplied.sql}`,
+        )
+        .bind(subAfter.archivedAt, subAfter.kind, subAfter.position, subAfter.completedAt, ts, sub.id, sub.version,
+          ...mainApplied.args),
+      auditIfChanged(db, {
+        changedAt: ts,
+        actor,
+        operation: "update",
+        entity: "projects",
+        entityId: sub.id,
+        before: sub,
+        after: subAfter,
+      }),
+    );
+  }
+
+  // PRJ-39: "Descartarlas y completar" discards the open cards of the whole branch, each audited (CARD-32).
+  if (input.discardOpenCards === true) {
+    for (const card of await openCardsOf(db, [id, ...below.map((p) => p.id)])) {
+      statements.push(...discardStatements(db, card, actor, now, mainApplied));
     }
   }
 

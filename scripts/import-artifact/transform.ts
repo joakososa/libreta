@@ -189,6 +189,9 @@ async function toProjects(paths: string[], now: string): Promise<Project[]> {
       color,
       parentId,
       archivedAt: null,
+      kind: "project", // PRJ-36: the columns' defaults (migration 0005)
+      position: null,
+      completedAt: null,
       createdAt: now,
       updatedAt: now,
       version: 1,

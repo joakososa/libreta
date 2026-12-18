@@ -127,6 +127,9 @@ export type Project = {
   color: string | null;
   parentId: string | null;
   archivedAt: string | null;
+  kind: "project" | "maintenance";
+  position: number | null;
+  completedAt: string | null;
   createdAt: string;
   updatedAt: string;
   version: number;
@@ -155,6 +158,9 @@ export function fakeProject(name: string, fields: Partial<Project> = {}): Projec
     color: fields.parentId ? null : "blue",
     parentId: null,
     archivedAt: null,
+    kind: "project",
+    position: null,
+    completedAt: null,
     createdAt: at,
     updatedAt: at,
     version: 1,

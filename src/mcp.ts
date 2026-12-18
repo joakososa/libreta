@@ -16,7 +16,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/cfworker-provider.js";
 import { createCard, getCard, listCards, STATES, updateCard, type Card, type CardResult } from "./cards";
-import { createProject, listProjects, PALETTE, updateProject, type Project, type ProjectResult } from "./projects";
+import { createProject, KINDS, listProjects, PALETTE, updateProject, type Project, type ProjectResult } from "./projects";
 
 export const SERVER_NAME = "libreta";
 export const SERVER_VERSION = "0.2.0";
@@ -64,6 +64,11 @@ const projectFields = {
     description: "A palette colour; null on a sub-project means the same as its parent.",
   },
   parentId: { type: ["string", "null"], format: "uuid", description: "The project it is inside, or null for the top level." },
+  kind: {
+    type: "string",
+    enum: [...KINDS],
+    description: "project (has an end) or maintenance (never ends). A sub-project always has its top-level project's kind.",
+  },
 };
 
 const TOOLS = [
@@ -127,11 +132,15 @@ const TOOLS = [
   {
     name: "libreta_list_projects",
     description:
-      "Lists the projects of the Libreta (the general topic a task belongs to; they nest), ordered by path, each " +
-      `with its path and the number of done tasks (doneCount). ${CONTENT_WARNING}`,
+      "Lists the projects of the Libreta (the general topic a task belongs to; they nest), as a tree: at each level " +
+      "in priority order (position; none last), maintenance projects after. Each has its path and the number of " +
+      `done tasks (doneCount). Completed and archived projects only when asked. ${CONTENT_WARNING}`,
     inputSchema: {
       type: "object" as const,
-      properties: { includeArchived: { type: "boolean", default: false } },
+      properties: {
+        includeArchived: { type: "boolean", default: false },
+        includeCompleted: { type: "boolean", default: false },
+      },
       additionalProperties: false,
     },
   },
@@ -151,7 +160,9 @@ const TOOLS = [
     name: "libreta_update_project",
     description:
       "Changes a project: only the fields sent. archived: true hides it and its sub-projects (nothing is deleted); " +
-      "archived: false brings them back. Send the version you read: if the project changed since, the change is " +
+      "archived: false brings them back. completed: true completes it and its sub-projects (discardOpenCards: true " +
+      "also discards their Inbox, this-week and Pila cards); completed: false reopens them. position is its " +
+      "priority among its siblings. Send the version you read: if the project changed since, the change is " +
       `refused and the result carries the current project. ${CONTENT_WARNING}`,
     inputSchema: {
       type: "object" as const,
@@ -160,6 +171,9 @@ const TOOLS = [
         version: { type: "integer", minimum: 1, description: "The project's version as read." },
         ...projectFields,
         archived: { type: "boolean" },
+        position: { type: ["integer", "null"], minimum: 0, description: "Priority among its siblings (0 first); null = last." },
+        completed: { type: "boolean" },
+        discardOpenCards: { type: "boolean", description: "Only with completed: true." },
       },
       required: ["id", "version"],
       additionalProperties: false,
@@ -268,6 +282,9 @@ async function listProjectsTool(db: D1Database, args: Record<string, unknown>): 
   if (args.includeArchived !== undefined && typeof args.includeArchived !== "boolean") {
     return toolError("includeArchived tiene que ser true o false.");
   }
+  if (args.includeCompleted !== undefined && typeof args.includeCompleted !== "boolean") {
+    return toolError("includeCompleted tiene que ser true o false.");
+  }
   const all = await listProjects(db);
   const byId = new Map(all.map((p) => [p.id, p]));
   const lineage = (p: Project) => {
@@ -278,19 +295,25 @@ async function listProjectsTool(db: D1Database, args: Record<string, unknown>): 
   const cards = await listCards(db);
   const shown = all
     .filter((p) => args.includeArchived === true || !lineage(p).some((x) => x.archivedAt))
+    .filter((p) => args.includeCompleted === true || !lineage(p).some((x) => x.completedAt))
     .map((p) => {
       const ids = subtree(all, p.id);
-      const names = lineage(p).map((x) => x.name);
+      const path = lineage(p);
       return {
         ...p,
-        path: names.join(" › "),
+        path: path.map((x) => x.name).join(" › "),
         doneCount: cards.filter((c) => c.state === "done" && c.projectId !== null && ids.has(c.projectId)).length,
-        sortKey: names,
+        sortKey: path,
       };
     });
+  // PRJ-28: at each level, priority order (no position last), maintenance after, then by name.
+  const bySiblingOrder = (a: Project, b: Project) =>
+    (a.kind === "maintenance" ? 1 : 0) - (b.kind === "maintenance" ? 1 : 0) ||
+    (a.position ?? Number.MAX_SAFE_INTEGER) - (b.position ?? Number.MAX_SAFE_INTEGER) ||
+    a.name.localeCompare(b.name, "es", { sensitivity: "base" });
   shown.sort((a, b) => {
     for (let k = 0; k < Math.min(a.sortKey.length, b.sortKey.length); k++) {
-      const order = a.sortKey[k]!.localeCompare(b.sortKey[k]!, "es", { sensitivity: "base" });
+      const order = a.sortKey[k] === b.sortKey[k] ? 0 : bySiblingOrder(a.sortKey[k]!, b.sortKey[k]!);
       if (order) return order;
     }
     return a.sortKey.length - b.sortKey.length;
