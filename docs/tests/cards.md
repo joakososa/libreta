@@ -51,7 +51,7 @@ invented.
 | CARD-16: full editor | `CARD-16 the full editor changes text, note, state, day, time, due date and links at once`, `CARD-16 '+ link' opens the editor on the link field; 'Cancelar' discards`, `CARD-16 in the editor's note, Enter inserts a line break and Ctrl+Enter saves` | One save sends every change; cancel sends nothing; Ctrl+Enter saves from the keyboard |
 | CARD-17: no overwrite | `CARD-17 a card changed elsewhere is not overwritten; the current version is shown` | A stale write (409, ADR-0005) shows the server's card and a message |
 | CARD-18: links summary | `CARD-18 one link shows its title or site; two or more show 'N links'` | Links stay compact |
-| CARD-19: search | `CARD-19 search finds any card by text, note or link, ignoring case and accents` | "codigo" finds "Código", in any state |
+| CARD-19: search | `CARD-19 search finds any card by text, note or link, ignoring case and accents`, `CARD-19 search finds a card by its project's name` | "codigo" finds "Código", in any state; a project's name finds its cards. In Proyectos the box searches projects: see PRJ-33 |
 | CARD-20: work with Claude | `CARD-20 'Trabajar con Claude' opens claude.ai with a prompt naming the card` | The prompt carries the card's id, text, note and links and points Claude to the connector |
 | CARD-21: manual order | `CARD-21 ▲▼ and dragging reorder a section, and the order is saved` | Buttons and drag reorder; the order survives a reload |
 | CARD-22: time for today | `CARD-22 in Hoy a time puts the card first; the time shows as a chip outside Hoy` | Timed cards lead Hoy |

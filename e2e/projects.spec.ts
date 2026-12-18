@@ -78,7 +78,7 @@ test.describe("structure and colour", () => {
 
     await openProject(page, child.name);
     await page.getByRole("button", { name: "Editar" }).click();
-    await page.getByLabel("Color").selectOption({ label: "Violeta" });
+    await page.getByRole("radio", { name: "Violeta" }).check();
     await page.getByRole("button", { name: "Guardar" }).click();
     await expect.poll(async () => (await apiGetProject(request, child.id)).color).toBe("purple");
     await goTab(page, "Proyectos");
@@ -86,7 +86,7 @@ test.describe("structure and colour", () => {
 
     await openProject(page, child.name);
     await page.getByRole("button", { name: "Editar" }).click();
-    await page.getByLabel("Color").selectOption({ label: "Igual que el padre" });
+    await page.getByRole("radio", { name: "Igual que el padre" }).check();
     await page.getByRole("button", { name: "Guardar" }).click();
     await expect.poll(async () => (await apiGetProject(request, child.id)).color).toBeNull();
     await goTab(page, "Proyectos");
@@ -98,9 +98,53 @@ test.describe("structure and colour", () => {
     await open(page);
     await openProject(page, top.name);
     await page.getByRole("button", { name: "Editar" }).click();
-    const options = await page.getByLabel("Color").locator("option").allTextContents();
-    expect(options).not.toContain("Igual que el padre");
-    expect(options).toHaveLength(10);
+    const colours = page.getByRole("radiogroup", { name: "Color" }).getByRole("radio");
+    await expect(colours).toHaveCount(10);
+    await expect(page.getByRole("radio", { name: "Igual que el padre" })).toHaveCount(0);
+  });
+
+  test("PRJ-25 the colour field shows the palette as named circles, two rows of five, the chosen one ringed", async ({ page, request }) => {
+    const top = await apiProject(request, { name: unique("Circulos"), color: "green" });
+    await open(page);
+    await openProject(page, top.name);
+    await page.getByRole("button", { name: "Editar" }).click();
+    const group = page.getByRole("radiogroup", { name: "Color" });
+    const circles = group.locator(".swatch");
+    await expect(circles).toHaveCount(10);
+    await expect(group.getByRole("radio", { name: "Verde", exact: true })).toBeChecked();
+    await expect(page.locator(".color-legend")).toHaveText("Color · Verde");
+    const boxes = await circles.evaluateAll((els) => els.map((e) => e.getBoundingClientRect()).map((r) => ({ w: r.width, h: r.height, y: Math.round(r.top) })));
+    for (const b of boxes) {
+      expect(b.w).toBeGreaterThanOrEqual(32);
+      expect(b.h).toBeGreaterThanOrEqual(32);
+    }
+    expect(new Set(boxes.map((b) => b.y)).size).toBe(2); // two rows of five on a phone
+    expect(boxes.filter((b) => b.y === boxes[0]!.y)).toHaveLength(5);
+    // Each circle is painted in its colour, and the chosen one has a ring.
+    const bg = (name: string) => group.locator(".swatch", { has: page.getByRole("radio", { name, exact: true }) }).evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(await bg("Rojo")).not.toBe(await bg("Azul"));
+    const ring = (name: string) => group.locator(".swatch", { has: page.getByRole("radio", { name, exact: true }) }).evaluate((el) => getComputedStyle(el).boxShadow);
+    expect(await ring("Verde")).not.toBe("none");
+    expect(await ring("Rojo")).toBe("none");
+
+    await group.getByRole("radio", { name: "Rosa" }).check();
+    await expect(page.locator(".color-legend")).toHaveText("Color · Rosa");
+    expect(await ring("Rosa")).not.toBe("none");
+    await page.getByRole("button", { name: "Guardar" }).click();
+    await expect.poll(async () => (await apiGetProject(request, top.id)).color).toBe("pink");
+  });
+
+  test("PRJ-25 a sub-project's colour field starts with 'Igual que el padre'", async ({ page, request }) => {
+    const parent = await apiProject(request, { name: unique("PadreC"), color: "teal" });
+    const child = await apiProject(request, { name: unique("HijoC"), parentId: parent.id });
+    await open(page);
+    await openProject(page, child.name);
+    await page.getByRole("button", { name: "Editar" }).click();
+    const radios = page.getByRole("radiogroup", { name: "Color" }).getByRole("radio");
+    await expect(radios).toHaveCount(11);
+    await expect(radios.first()).toHaveAccessibleName("Igual que el padre");
+    await expect(radios.first()).toBeChecked();
+    await expect(page.locator(".color-legend")).toHaveText("Color · Igual que el padre");
   });
 
   test("PRJ-04 a project moves under another or to the top level, never under itself or its sub-projects", async ({ page, request }) => {
@@ -393,6 +437,128 @@ test.describe("projects counter", () => {
     await expect(pop.locator(".pop-none")).toHaveText("Sin proyecto: 1");
     await page.locator("h1").click();
     await expect(pop).toBeHidden();
+  });
+});
+
+test.describe("searching, counting and filtering", () => {
+  function setup() {
+    const salud = fakeProject("Salud", { description: "Turnos y estudios médicos" });
+    const yoga = fakeProject("Yoga", { parentId: salud.id });
+    const casa = fakeProject("Casa", { color: "green" });
+    const viejo = fakeProject("Huerta vieja", { archivedAt: "2026-02-01T00:00:00.000Z" });
+    const projects = [salud, yoga, casa, viejo];
+    const cards = [
+      fake("pedir turno", { state: "backlog", projectId: salud.id }),
+      fake("clase de yoga", { state: "backlog", projectId: yoga.id }),
+      fake("pintar la reja", { state: "backlog", projectId: casa.id }),
+      fake("suelta en la pila", { state: "backlog" }),
+      fake("salud esta semana", { state: "week", projectId: salud.id }),
+    ];
+    return { salud, yoga, casa, viejo, projects, cards };
+  }
+
+  test("PRJ-33 in Proyectos the search box looks through projects by name and description, grouped", async ({ page }) => {
+    const { projects, cards } = setup();
+    await mockProjects(page, projects);
+    await mockCards(page, cards);
+    await open(page);
+    await goTab(page, "Proyectos");
+    const search = page.getByLabel("Buscar");
+    await expect(search).toHaveAttribute("placeholder", "Buscar proyectos…");
+    await search.fill("MEDICOS"); // the description, ignoring case and accents
+    await expect(page.locator(".presult")).toHaveText(["Salud"]);
+    await expect(page.locator(".sec h3")).toHaveText(["Activos"]);
+    await expect(page.locator("#view .item")).toHaveCount(0); // cards are not searched here
+    await search.fill("yoga");
+    await expect(page.locator(".presult")).toHaveText(["Salud › Yoga"]); // results show the path
+    await search.fill("huerta");
+    await expect(page.locator(".sec h3")).toHaveText(["Archivados"]);
+    await search.fill("a");
+    await expect(page.locator(".sec h3")).toHaveText(["Activos", "Archivados"]);
+    await search.fill("yoga");
+    await page.locator(".presult", { hasText: "Yoga" }).click();
+    await expect(page.locator(".ptitle")).toHaveText("Yoga");
+    await expect(search).toHaveValue("");
+  });
+
+  test("PRJ-33 on a project's page the box searches projects too; clearing it returns to the page", async ({ page }) => {
+    const { projects, cards } = setup();
+    await mockProjects(page, projects);
+    await mockCards(page, cards);
+    await open(page);
+    await openProject(page, "Casa");
+    const search = page.getByLabel("Buscar");
+    await expect(search).toHaveAttribute("placeholder", "Buscar proyectos…");
+    await search.fill("salud");
+    await expect(page.locator(".presult")).toHaveText(["Salud"]);
+    await search.fill("");
+    await expect(page.locator(".ptitle")).toHaveText("Casa");
+    // Elsewhere the box still searches cards (CARD-19).
+    await goTab(page, "Pila");
+    await expect(search).toHaveAttribute("placeholder", "Buscar en toda la libreta…");
+  });
+
+  test("PRJ-34 tapping a project in the Pila's badge list filters the Pila; the chip removes it", async ({ page }) => {
+    const { projects, cards } = setup();
+    await mockProjects(page, projects);
+    await mockCards(page, cards);
+    await open(page);
+    await goTab(page, "Pila");
+    await page.locator(".pbadge").click();
+    await page.locator(".ppop").getByRole("button", { name: "Filtrar: Salud" }).click();
+    await expect(page.locator(".ppop")).toBeHidden();
+    await expect(page.locator(".pfilter")).toHaveText(/Filtrando: Salud/);
+    await expect(page.locator(".pfilter-hint")).toHaveText("2 de 4 tarjetas");
+    const texts = () => page.locator("#view .item .txt").allTextContents();
+    expect((await texts()).sort()).toEqual(["clase de yoga", "pedir turno"]); // the project and its sub-projects
+
+    // It lasts while the app is open.
+    await goTab(page, "Inbox");
+    await goTab(page, "Pila");
+    await expect(page.locator(".pfilter")).toHaveText(/Filtrando: Salud/);
+
+    await page.getByRole("button", { name: "Quitar filtro" }).click();
+    await expect(page.locator(".pfilter")).toHaveCount(0);
+    await expect(page.locator("#view .item")).toHaveCount(4);
+  });
+
+  test("PRJ-34 a sub-project filters to it alone; 'Sin proyecto' to cards without one; closing the app clears it", async ({ page }) => {
+    const { projects, cards } = setup();
+    await mockProjects(page, projects);
+    await mockCards(page, cards);
+    await open(page);
+    await goTab(page, "Pila");
+    await page.locator(".pbadge").click();
+    await page.locator(".ppop summary", { hasText: "Salud" }).locator(".pop-toggle").click();
+    await page.locator(".ppop").getByRole("button", { name: "Filtrar: Yoga" }).click();
+    await expect(page.locator(".pfilter")).toHaveText(/Filtrando: Yoga/);
+    await expect(page.locator("#view .item .txt")).toHaveText(["clase de yoga"]);
+    await expect(page.locator(".pfilter-hint")).toHaveText("1 de 4 tarjetas");
+
+    await page.locator(".pbadge").click();
+    await page.locator(".ppop").getByRole("button", { name: "Filtrar: Sin proyecto" }).click();
+    await expect(page.locator(".pfilter")).toHaveText(/Filtrando: Sin proyecto/);
+    await expect(page.locator("#view .item .txt")).toHaveText(["suelta en la pila"]);
+
+    await page.reload();
+    await expect(page.locator("#view .item")).toHaveCount(4);
+    await expect(page.locator(".pfilter")).toHaveCount(0);
+  });
+
+  test("PRJ-35 the Proyectos tab shows how many active top-level projects there are", async ({ page }) => {
+    const { projects, cards } = setup();
+    await mockProjects(page, projects);
+    await mockCards(page, cards);
+    await open(page);
+    await expect(page.locator("#c-proyectos")).toHaveText("2"); // Salud and Casa: not Yoga (a sub-project), not the archived one
+    await expect(tab(page, "Proyectos")).toHaveText("Proyectos2");
+  });
+
+  test("PRJ-35 no number when there are no active projects", async ({ page }) => {
+    await mockProjects(page, [fakeProject("Archivado", { archivedAt: "2026-02-01T00:00:00.000Z" })]);
+    await mockCards(page, []);
+    await open(page);
+    await expect(page.locator("#c-proyectos")).toHaveText("");
   });
 });
 
