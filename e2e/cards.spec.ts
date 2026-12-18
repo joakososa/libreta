@@ -85,6 +85,23 @@ test.describe("moving a card", () => {
     await expect.poll(async () => apiGet(request, c.id)).toMatchObject({ state: "backlog", day: null, time: null });
   });
 
+  test("CARD-05 'Descartar' on a this-week card; 'Deshacer' puts it back exactly as it was", async ({ page, request }) => {
+    const day = addDays(todayAR(), 2);
+    let c = await apiCreate(request, { text: unique("descartar semana"), state: "week", day, time: "09:15" });
+    c = await apiPatch(request, c, { position: 2, stateSince: "2026-01-06T10:00:00.000Z" });
+    await open(page);
+    await goTab(page, "Esta semana");
+    await card(page, c.text).getByRole("button", { name: "Descartar" }).click();
+    await expect(page.locator("#toast")).toContainText("Descartado");
+    await expect(card(page, c.text)).toHaveCount(0);
+    await expect.poll(async () => (await apiGet(request, c.id)).state).toBe("discarded");
+    await page.locator("#toast").getByRole("button", { name: "Deshacer" }).click();
+    await expect
+      .poll(async () => apiGet(request, c.id))
+      .toMatchObject({ state: "week", day, time: "09:15", position: 2, stateSince: "2026-01-06T10:00:00.000Z" });
+    await expect(card(page, c.text)).toBeVisible();
+  });
+
   test("CARD-06 a Pila card goes to this week with a day, without a day, or is discarded", async ({ page, request }) => {
     const withDay = await apiCreate(request, { text: unique("con día"), state: "backlog" });
     const noDay = await apiCreate(request, { text: unique("sin día"), state: "backlog" });
@@ -207,7 +224,7 @@ test.describe("days in the current stage", () => {
 });
 
 test.describe("editing", () => {
-  test("CARD-15 text and note are edited in place: Enter saves, Escape cancels", async ({ page, request }) => {
+  test("CARD-15 the text is edited in place: Enter saves, Escape cancels", async ({ page, request }) => {
     const c = await apiCreate(request, { text: unique("en el lugar") });
     await open(page);
     await card(page, c.text).locator(".txt").click();
@@ -215,15 +232,55 @@ test.describe("editing", () => {
     await page.getByLabel("Editar texto").press("Escape");
     await expect(card(page, c.text)).toBeVisible();
 
-    await card(page, c.text).getByText("+ agregar nota").click();
-    await page.getByLabel("Editar nota").fill("una nota");
-    await page.getByLabel("Editar nota").press("Enter");
-    await expect.poll(async () => (await apiGet(request, c.id)).note).toBe("una nota");
-
     await card(page, c.text).locator(".txt").click();
     await page.getByLabel("Editar texto").fill(`${c.text} bis`);
     await page.getByLabel("Editar texto").press("Enter");
     await expect.poll(async () => (await apiGet(request, c.id)).text).toBe(`${c.text} bis`);
+  });
+
+  test("CARD-15 on a touch screen, Enter in the note inserts a line break and leaving the field saves", async ({ page, request }) => {
+    const c = await apiCreate(request, { text: unique("nota táctil") });
+    await open(page);
+    await card(page, c.text).getByText("+ agregar nota").click();
+    const note = page.getByLabel("Editar nota");
+    await note.pressSequentially("primera");
+    await note.press("Enter");
+    await note.pressSequentially("segunda");
+    await expect(note).toBeVisible(); // Enter did not save
+    await page.locator("h1").click(); // leaving the field saves
+    await expect.poll(async () => (await apiGet(request, c.id)).note).toBe("primera\nsegunda");
+  });
+
+  test.describe("with a keyboard", () => {
+    test.use({ hasTouch: false, isMobile: false });
+
+    test("CARD-15 in the note, Ctrl+Enter inserts a line break and Enter saves", async ({ page, request }) => {
+      const c = await apiCreate(request, { text: unique("nota teclado") });
+      await open(page);
+      await card(page, c.text).getByText("+ agregar nota").click();
+      const note = page.getByLabel("Editar nota");
+      await note.pressSequentially("uno");
+      await note.press("Control+Enter");
+      await note.pressSequentially("dos");
+      await note.press("Shift+Enter");
+      await note.pressSequentially("tres");
+      await note.press("Enter");
+      await expect.poll(async () => (await apiGet(request, c.id)).note).toBe("uno\ndos\ntres");
+      await expect(card(page, c.text).locator(".note")).toHaveText("uno\ndos\ntres");
+    });
+
+    test("CARD-16 in the editor's note, Enter inserts a line break and Ctrl+Enter saves", async ({ page, request }) => {
+      const c = await apiCreate(request, { text: unique("editor teclado") });
+      await open(page);
+      await card(page, c.text).getByRole("button", { name: "Editar" }).click();
+      const note = page.getByLabel("Nota / para qué");
+      await note.pressSequentially("línea 1");
+      await note.press("Enter");
+      await note.pressSequentially("línea 2");
+      await note.press("Control+Enter");
+      await expect.poll(async () => (await apiGet(request, c.id)).note).toBe("línea 1\nlínea 2");
+      await expect(page.locator(`form[data-form="${c.id}"]`)).toHaveCount(0);
+    });
   });
 
   test("CARD-16 the full editor changes text, note, state, day, time, due date and links at once", async ({ page, request }) => {

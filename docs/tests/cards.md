@@ -37,7 +37,7 @@ invented.
 | CARD-02: a link in the text becomes the card's link | `CARD-02 a link in the text becomes the card's link` | Pasting a link gives a clean card with the link under it |
 | CARD-03: empty text creates nothing | `CARD-03 empty text creates nothing` | Spaces only do not create a card |
 | CARD-04: Inbox actions | `CARD-04 an Inbox card can be marked done or moved to Semana, Pila, Referencia, Descartar` | Every Inbox move works from the card |
-| CARD-05: this-week actions | `CARD-05 a this-week card has a day selector and 'Volver a la Pila', which clears its day and time` | Back to the Pila leaves no day or time behind |
+| CARD-05: this-week actions | `CARD-05 a this-week card has a day selector and 'Volver a la Pila', which clears its day and time`, `CARD-05 'Descartar' on a this-week card; 'Deshacer' puts it back exactly as it was` (e2e/cards.spec.ts), `CARD-05 a this-week card on a project's page can be discarded directly` (e2e/projects.spec.ts) | Back to the Pila leaves no day or time behind; discarding from the week, also on a project's page, can be undone with the same state, day, time, place and days in stage |
 | CARD-06: Pila actions | `CARD-06 a Pila card goes to this week with a day, without a day, or is discarded` | The three ways out of the Pila |
 | CARD-07: references and archived cards | `CARD-07 a reference has 'A la Pila' and 'Descartar'; an archived card has 'A la Pila'` | A finished or discarded card can come back |
 | CARD-08: marking done and undo | `CARD-08 ticking marks done; 'Deshacer' puts the card back exactly as it was`, `CARD-08 an Inbox card can be marked done directly` | Undo restores state, days in stage, day, time and position; Inbox cards can be ticked too |
@@ -47,8 +47,8 @@ invented.
 | CARD-12: days in stage | `CARD-12 active cards show their whole days in the state; references do not` | The chip counts whole days since the last state change |
 | CARD-13: editing keeps the count | `CARD-13 editing a card does not restart its days in stage` | Only a state change restarts the count |
 | CARD-14: imported cards start at 0 days | Not covered here | Belongs to the import (plan PR 8) |
-| CARD-15: inline edit | `CARD-15 text and note are edited in place: Enter saves, Escape cancels` | Quick edits without opening the editor |
-| CARD-16: full editor | `CARD-16 the full editor changes text, note, state, day, time, due date and links at once`, `CARD-16 '+ link' opens the editor on the link field; 'Cancelar' discards` | One save sends every change; cancel sends nothing |
+| CARD-15: inline edit | `CARD-15 the text is edited in place: Enter saves, Escape cancels`, `CARD-15 on a touch screen, Enter in the note inserts a line break and leaving the field saves`, `CARD-15 in the note, Ctrl+Enter inserts a line break and Enter saves` | Quick edits without opening the editor; with a keyboard Ctrl+Enter and Shift+Enter break the note's line and Enter saves; on a phone (Pixel 7 emulation, no Ctrl key) Enter breaks the line and leaving the field saves |
+| CARD-16: full editor | `CARD-16 the full editor changes text, note, state, day, time, due date and links at once`, `CARD-16 '+ link' opens the editor on the link field; 'Cancelar' discards`, `CARD-16 in the editor's note, Enter inserts a line break and Ctrl+Enter saves` | One save sends every change; cancel sends nothing; Ctrl+Enter saves from the keyboard |
 | CARD-17: no overwrite | `CARD-17 a card changed elsewhere is not overwritten; the current version is shown` | A stale write (409, ADR-0005) shows the server's card and a message |
 | CARD-18: links summary | `CARD-18 one link shows its title or site; two or more show 'N links'` | Links stay compact |
 | CARD-19: search | `CARD-19 search finds any card by text, note or link, ignoring case and accents` | "codigo" finds "Código", in any state |

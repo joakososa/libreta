@@ -149,11 +149,11 @@ test.describe("projects on cards", () => {
     await open(page);
     await goTab(page, "Pila");
     await card(page, c.text).getByRole("button", { name: "Editar" }).click();
-    const options = await page.getByLabel("Proyecto").locator("option").allTextContents();
+    const options = await page.getByLabel("Proyecto", { exact: true }).locator("option").allTextContents();
     expect(options[0]).toBe("Sin proyecto");
     expect(options).toContain(`${top.name} › ${sub.name}`);
     expect(options).not.toContain(gone.name);
-    await page.getByLabel("Proyecto").selectOption({ label: `${top.name} › ${sub.name}` });
+    await page.getByLabel("Proyecto", { exact: true }).selectOption({ label: `${top.name} › ${sub.name}` });
     await page.getByRole("button", { name: "Guardar" }).click();
     await expect.poll(async () => (await apiGet(request, c.id)).projectId).toBe(sub.id);
     // CARD-13 still holds: changing the project keeps the days in stage.
@@ -292,6 +292,17 @@ test.describe("Proyectos tab and project page", () => {
     expect((await apiGetProject(request, p.id)).description).toBe("desde Claude");
   });
 
+  test("CARD-05 a this-week card on a project's page can be discarded directly", async ({ page, request }) => {
+    const p = await apiProject(request, { name: unique("Mudanza") });
+    const c = await apiCreate(request, { text: unique("embalar"), state: "week", projectId: p.id });
+    await open(page);
+    await openProject(page, p.name);
+    await card(page, c.text).getByRole("button", { name: "Descartar" }).click();
+    await expect(page.locator("#toast")).toContainText("Descartado");
+    await expect.poll(async () => (await apiGet(request, c.id)).state).toBe("discarded");
+    await expect(card(page, c.text)).toHaveCount(0);
+  });
+
   test("PRJ-12 'Archivar' hides the project and its sub-projects; 'Restaurar' brings them back; cards keep their chip", async ({ page, request }) => {
     const p = await apiProject(request, { name: unique("Terminado") });
     const sub = await apiProject(request, { name: unique("Parte"), parentId: p.id });
@@ -311,7 +322,7 @@ test.describe("Proyectos tab and project page", () => {
     await expect(card(page, c.text).locator('[data-chip="project"]')).toHaveText(`${p.name} › ${sub.name}`);
     await card(page, c.text).getByRole("button", { name: "Editar" }).click();
     // The card's own (archived) project stays selectable, so saving does not drop it; other archived ones are not listed.
-    await expect(page.getByLabel("Proyecto")).toHaveValue(sub.id);
+    await expect(page.getByLabel("Proyecto", { exact: true })).toHaveValue(sub.id);
     await page.getByRole("button", { name: "Cancelar" }).click();
 
     await goTab(page, "Proyectos");
@@ -382,5 +393,77 @@ test.describe("projects counter", () => {
     await expect(pop.locator(".pop-none")).toHaveText("Sin proyecto: 1");
     await page.locator("h1").click();
     await expect(pop).toBeHidden();
+  });
+});
+
+test.describe("tasks from a project and quick assignment", () => {
+  test("PRJ-26 on a project's page the box creates a task in that project's Pila", async ({ page, request }) => {
+    const p = await apiProject(request, { name: unique("Jardín") });
+    await open(page);
+    await openProject(page, p.name);
+    await expect(page.getByLabel("Anotar algo")).toHaveAttribute("placeholder", `Nueva tarea en ${p.name}…`);
+    await expect(page.getByRole("button", { name: "Agregar" })).toBeVisible();
+    const text = unique("podar");
+    await page.getByLabel("Anotar algo").fill(text);
+    await page.getByRole("button", { name: "Agregar" }).click();
+    await expect(page.locator("#toast")).toContainText(`Anotado en la Pila de ${p.name}`);
+    await expect(card(page, text)).toBeVisible();
+    await expect(page.locator(".ptitle")).toHaveText(p.name); // still on the project's page
+    const all = await (await request.get("/api/cards")).json();
+    expect(all.find((x: { text: string }) => x.text === text)).toMatchObject({ state: "backlog", projectId: p.id });
+    // Back in the projects list, the box creates projects again (PRJ-01).
+    await page.locator(".ppath").getByRole("button", { name: "Proyectos" }).click();
+    await expect(page.getByLabel("Anotar algo")).toHaveAttribute("placeholder", "Nuevo proyecto…");
+  });
+
+  test("PRJ-27 '+ proyecto' opens the sheet; one tap on a project saves it", async ({ page, request }) => {
+    const p = await apiProject(request, { name: unique("Auto") });
+    const c = await apiCreate(request, { text: unique("sin proyecto"), state: "backlog" });
+    await open(page);
+    await goTab(page, "Pila");
+    await card(page, c.text).getByRole("button", { name: "+ proyecto" }).click();
+    const sheet = page.getByRole("dialog", { name: "Elegir proyecto" });
+    await expect(sheet).toContainText(c.text);
+    await sheet.getByLabel("Buscar proyecto").fill(p.name.slice(0, 6).toUpperCase()); // ignoring case
+    await sheet.getByRole("button", { name: p.name, exact: true }).click();
+    await expect(sheet).toHaveCount(0);
+    await expect.poll(async () => (await apiGet(request, c.id)).projectId).toBe(p.id);
+    await expect(card(page, c.text).locator('[data-chip="project"]')).toHaveText(p.name);
+    // CARD-13 still holds: the days in stage do not restart.
+    expect((await apiGet(request, c.id)).stateSince).toBe(c.stateSince);
+  });
+
+  test("PRJ-27 '▾' beside the chip changes the project or removes it; the chip still opens the project", async ({ page, request }) => {
+    const a = await apiProject(request, { name: unique("Uno") });
+    const c = await apiCreate(request, { text: unique("cambiar"), state: "backlog", projectId: a.id });
+    await open(page);
+    await goTab(page, "Pila");
+    await card(page, c.text).getByRole("button", { name: "Cambiar proyecto" }).click();
+    const sheet = page.getByRole("dialog", { name: "Elegir proyecto" });
+    await sheet.getByRole("button", { name: "Sin proyecto" }).click();
+    await expect.poll(async () => (await apiGet(request, c.id)).projectId).toBe(null);
+    await expect(card(page, c.text).getByRole("button", { name: "+ proyecto" })).toBeVisible();
+  });
+
+  test("PRJ-27 the sheet lists the projects en curso first, then the others as a tree", async ({ page }) => {
+    const casa = fakeProject("Casa");
+    const cocina = fakeProject("Cocina", { parentId: casa.id });
+    const auto = fakeProject("Auto");
+    const viejo = fakeProject("Viejo", { archivedAt: "2026-02-01T00:00:00.000Z" });
+    await mockProjects(page, [casa, cocina, auto, viejo]);
+    await mockCards(page, [fake("en la semana", { state: "week", projectId: cocina.id }), fake("suelta", { state: "backlog" })]);
+    await open(page);
+    await goTab(page, "Pila");
+    await card(page, "suelta").getByRole("button", { name: "+ proyecto" }).click();
+    const sheet = page.getByRole("dialog", { name: "Elegir proyecto" });
+    expect(await sheet.locator(".sheet-group").allTextContents()).toEqual(["En curso", "Por prioridad"]);
+    expect(await sheet.locator("[data-pick]").evaluateAll((els) => els.map((e) => e.textContent?.trim()))).toEqual([
+      "Casa",
+      "Casa › Cocina",
+      "Auto",
+      "Sin proyecto",
+    ]);
+    await page.keyboard.press("Escape");
+    await expect(sheet).toHaveCount(0);
   });
 });
