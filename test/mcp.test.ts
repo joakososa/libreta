@@ -34,6 +34,9 @@ type Project = {
   color: string | null;
   parentId: string | null;
   archivedAt: string | null;
+  kind: string;
+  position: number | null;
+  completedAt: string | null;
   version: number;
   path: string;
   doneCount: number;
@@ -228,6 +231,49 @@ describe("projects", () => {
     expect(all.map((p) => p.id)).toEqual([zeta.id, top.id, blog.id]);
   });
 
+  it("MCP-11 projects carry kind, position and completedAt; active ones in priority order, maintenance after", async () => {
+    const second = await addProject({ name: u("Zeta") });
+    const first = await addProject({ name: u("Ywe") });
+    const unplaced = await addProject({ name: u("Alfa") });
+    const casa = await addProject({ name: u("Aaa casa"), kind: "maintenance" });
+    const finished = await addProject({ name: u("Terminado") });
+    await callTool("libreta_update_project", { id: second.id, version: 1, position: 1 });
+    await callTool("libreta_update_project", { id: first.id, version: 1, position: 0 });
+    await callTool("libreta_update_project", { id: finished.id, version: 1, completed: true });
+    const ids = [second.id, first.id, unplaced.id, casa.id, finished.id];
+    const mine = (list: Project[]) => list.filter((p) => ids.includes(p.id));
+
+    const active = mine((await callTool("libreta_list_projects")).data as Project[]);
+    expect(active.map((p) => p.id)).toEqual([first.id, second.id, unplaced.id, casa.id]);
+    expect(active[0]).toMatchObject({ kind: "project", position: 0, completedAt: null });
+    expect(active[3]).toMatchObject({ kind: "maintenance", position: null });
+    const all = mine((await callTool("libreta_list_projects", { includeCompleted: true })).data as Project[]);
+    expect(all.find((p) => p.id === finished.id)!.completedAt).not.toBeNull();
+  });
+
+  it("MCP-12 libreta_add_project takes a kind", async () => {
+    const casa = await addProject({ name: u("Casa"), kind: "maintenance" });
+    expect(casa.kind).toBe("maintenance");
+    const sub = await addProject({ name: "Techo", parentId: casa.id });
+    expect(sub.kind).toBe("maintenance");
+  });
+
+  it("MCP-13 libreta_update_project sets kind and position, and completes discarding open cards", async () => {
+    const p = await addProject({ name: u("Evento") });
+    const kinded = await callTool("libreta_update_project", { id: p.id, version: 1, kind: "maintenance" });
+    expect(kinded.data).toMatchObject({ kind: "maintenance", version: 2 });
+    await callTool("libreta_update_project", { id: p.id, version: 2, kind: "project" });
+    const placed = await callTool("libreta_update_project", { id: p.id, version: 3, position: 5 });
+    expect(placed.data).toMatchObject({ position: 5, version: 4 });
+    const c = await addCard({ text: "abierta", projectId: p.id });
+    const completed = await callTool("libreta_update_project", { id: p.id, version: 4, completed: true, discardOpenCards: true });
+    expect(completed.result.isError).toBeFalsy();
+    expect((completed.data as Project).completedAt).not.toBeNull();
+    expect(((await callTool("libreta_get_card", { id: c.id })).data as Card).state).toBe("discarded");
+    const reopened = await callTool("libreta_update_project", { id: p.id, version: 5, completed: false });
+    expect((reopened.data as Project).completedAt).toBeNull();
+  });
+
   it("MCP-12 libreta_add_project gives a top-level project a colour; a sub-project inherits", async () => {
     const top = await addProject({ name: u("Estudio") });
     const sub = await addProject({ name: "Curso", parentId: top.id });
@@ -279,6 +325,8 @@ describe("errors", () => {
     ["libreta_list_cards with an unknown state", "libreta_list_cards", { states: ["hecho"] }],
     ["libreta_add_project without name", "libreta_add_project", {}],
     ["libreta_add_project with a colour outside the palette", "libreta_add_project", { name: "x", color: "black" }],
+    ["libreta_add_project with an unknown kind", "libreta_add_project", { name: "x", kind: "hobby" }],
+    ["libreta_list_projects with includeCompleted not a boolean", "libreta_list_projects", { includeCompleted: "yes" }],
     ["libreta_update_project on an unknown project", "libreta_update_project", { id: "00000000-0000-4000-8000-000000000000", version: 1, name: "x" }],
   ])("MCP-14 %s returns isError with a Spanish message and writes nothing", async (_case, tool, args) => {
     const before = { cards: await count("cards"), projects: await count("projects"), audit: await count("audit_log") };
