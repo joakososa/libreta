@@ -4,7 +4,9 @@
 - Implements: ADR-0005 (Optimistic concurrency with an integer `version`), ADR-0006 (Soft delete and audit log),
   ADR-0007 (Idempotent creation with client-generated ids)
 - Related: views (`docs/specs/views.md`), projects (`docs/specs/projects.md`), capture from Android and offline
-  (`docs/specs/capture.md`)
+  (`docs/specs/capture.md`), weekly report (`docs/specs/report.md`), ADR-0015 (Daily job moves scheduled cards into
+  the week), ADR-0016 (Recurring cards spawn the next occurrence when done)
+- Changed 2026-12-18: CARD-05, CARD-11, CARD-15, CARD-16, CARD-19, CARD-26 (marked); new CARD-33 to CARD-44
 - Contract: `docs/openapi.yaml` (ADR-0014) · Schema: `docs/db-schema.md`
 - Tests: written in the implementation PRs, recorded in `docs/tests/cards.md`
 
@@ -25,17 +27,19 @@ in quotes, e.g. "Anotar".
 | `projectId` | The project it belongs to, or none (projects spec) | new |
 | `state` | Where it is: see the table below | `estado` |
 | `stateSince` | When the card entered its current state. For a done card, this is when it was done | new (replaces `hechoEn`) |
-| `day` | Only for this week's cards: the date it is planned for, or none | `dia` + `diaFecha` |
+| `day` | The date it is planned for, or none. Within the next 7 days the card is in this week; later, it waits in the Pila as **scheduled** (CARD-33) | `dia` + `diaFecha` |
 | `time` | Only for this week's cards: the time it is planned for (`HH:MM`), or none | `hora` |
 | `dueDate` | Optional due date | `vence` |
 | `position` | Its place in a manually ordered section (CARD-21), or none | `orden` |
+| `repeat` | How it repeats (CARD-37), or none | new |
+| `repeatOf` | For a repetition the server created: the card it was created from (CARD-41), or none | new |
 | `createdAt`, `updatedAt`, `version` | Bookkeeping (`version` guards against overwriting, ADR-0005) | `creado`, `actualizado` |
 
 | State | UI name | Meaning | Shown in tab |
 | --- | --- | --- | --- |
 | `inbox` | Inbox | An idea not refined yet | Inbox |
 | `week` | Esta semana | A task for this week, with or without a day | Hoy (today and overdue) or Esta semana |
-| `backlog` | Pila | A pending task that is not for this week | Pila |
+| `backlog` | Pila | A pending task that is not for this week, maybe scheduled for a later date | Pila |
 | `reference` | Referencia | Something to keep, not to do | Referencias |
 | `done` | Hecho | A finished task | Archivo |
 | `discarded` | Descartado | Dropped. Never deleted: it stays in Archivo and in the database | Archivo |
@@ -53,18 +57,18 @@ in quotes, e.g. "Anotar".
 | Id | Requirement |
 | --- | --- |
 | CARD-04 | An **Inbox** card has a checkbox to mark it done (CARD-08) and the buttons "Semana", "Pila", "Referencia" and "Descartar". |
-| CARD-05 | A **this-week** card (in Hoy or Esta semana) has a checkbox, a day selector and "Volver a la Pila" (which also clears its day and time). |
+| CARD-05 | A **this-week** card (in Hoy or Esta semana) has a checkbox, a day selector, "Volver a la Pila" (which also clears its day and time) and "Descartar". "Descartar" shows the toast "Descartado" with "Deshacer" for 6 seconds, which puts the card back exactly as it was (as CARD-08). The same buttons show on the card in a project's page (PRJ-11). *(changed 2026-12-18)* |
 | CARD-06 | A **Pila** card has a checkbox, a day selector (choosing a day moves it to this week on that day), "Esta semana" (this week, no day) and "Descartar". |
 | CARD-07 | A **reference** card has "A la Pila" and "Descartar". A **done or discarded** card (Archivo) has "A la Pila". |
 | CARD-08 | Ticking the checkbox marks the card **done**: it leaves the list, and a toast "Hecho · pasó al Archivo" offers "Deshacer" for 6 seconds. "Deshacer" puts the card back exactly as it was: same state, day, time, place in its section and days in stage (CARD-12). |
 | CARD-09 | **Nothing is ever deleted** (ADR-0006, Soft delete and audit log): there is no "Borrar". Dropping a card is "Descartar"; a discarded card stays in Archivo and can go back with "A la Pila". |
 | CARD-10 | Every move shows a short toast saying where the card went ("Movido a la Pila", "Descartado"). |
 
-## Day of a this-week card
+## Day of a card
 
 | Id | Requirement |
 | --- | --- |
-| CARD-11 | The day selector offers the next 7 days, today included, written as "Lunes 8 · hoy", "Martes 9 · mañana", "Miércoles 10"…, plus "Sin día". Choosing a day on an Inbox or Pila card also moves it to this week. "Sin día" keeps the card in this week, under "Cuando pueda". A day that has passed while the card is not done makes it **overdue** (see Hoy in the views spec). Dates follow Argentina time (`America/Argentina/Buenos_Aires`). |
+| CARD-11 | The day selector offers the next 7 days, today included, written as "Lunes 8 · hoy", "Martes 9 · mañana", "Miércoles 10"…, then "Otra fecha…" (a calendar for any later date, CARD-33) and "Sin día". Choosing one of the 7 days on an Inbox or Pila card moves it to this week. "Sin día" keeps a this-week card in this week, under "Cuando pueda". A day that has passed while the card is not done makes it **overdue** (see Hoy in the views spec). Dates follow Argentina time (`America/Argentina/Buenos_Aires`). *(changed 2026-12-18)* |
 
 ## Days in the current stage
 
@@ -78,8 +82,8 @@ in quotes, e.g. "Anotar".
 
 | Id | Requirement |
 | --- | --- |
-| CARD-15 | Tapping the text of a card edits it in place: Enter or leaving the field saves, Escape cancels. The same for the note; a card without a note shows "+ agregar nota". |
-| CARD-16 | "Editar" opens the full editor with: text, note, state, day, time, due date, project (PRJ-06) and links (add a URL with an optional title, or remove one). A card also has "+ link", which opens the editor on the link field. "Guardar" saves everything at once; "Cancelar" discards the changes. |
+| CARD-15 | Tapping the text of a card edits it in place: Enter or leaving the field saves, Escape cancels. The text is one line. The same for the note, which can have several lines: there **Ctrl+Enter** (and Shift+Enter) inserts a line break and Enter saves; on a touch screen without a keyboard (no Ctrl key), Enter inserts a line break and leaving the field saves. A card without a note shows "+ agregar nota". *(changed 2026-12-18)* |
+| CARD-16 | "Editar" opens the full editor with: text, note, state, day (any date, CARD-33), time, due date, repeat (CARD-37), project (PRJ-06) and links (add a URL with an optional title, or remove one). A card also has "+ link", which opens the editor on the link field. "Guardar" saves everything at once; "Cancelar" discards the changes. In the editor's note, Enter inserts a line break and Ctrl+Enter saves. *(changed 2026-12-18)* |
 | CARD-17 | **No silent overwrite** (ADR-0005): if the card changed somewhere else since it was opened (e.g. Claude changed it through the connector), saving is refused, the app says "Esta tarjeta cambió en otro lado" and shows the current version. Nothing is overwritten. |
 
 ## Links, search and Claude
@@ -87,7 +91,7 @@ in quotes, e.g. "Anotar".
 | Id | Requirement |
 | --- | --- |
 | CARD-18 | A card with one link shows that link (its title, or the site's name). A card with two or more shows "N links", which opens the list. Links open in a new tab. |
-| CARD-19 | The search box looks through **all** cards, in any state, by text, note, link titles and URLs, and project name, ignoring letter case and accents ("medico" finds "médico"). Results are grouped by state. Clearing the box returns to the open tab. |
+| CARD-19 | The search box looks through **all** cards, in any state, by text, note, link titles and URLs, and project name, ignoring letter case and accents ("medico" finds "médico"). Results are grouped by state. Clearing the box returns to the open tab. In the **Proyectos** tab (and a project's page) the box searches projects instead (PRJ-33). *(changed 2026-12-18)* |
 | CARD-20 | "Trabajar con Claude" on a card opens a new chat in claude.ai with a prompt that names the card (its id, text, note and links) and asks Claude to use the Libreta connector to update it; the same prompt is copied to the clipboard. |
 
 ## Manual order
@@ -109,6 +113,33 @@ in quotes, e.g. "Anotar".
 | CARD-23 | The full editor has "Fecha límite". A card with a due date shows a chip: "vence hoy", "vence mañana", "vence lun 14 dic · 7 d" or "venció hace 2 d"; the chip is red when 3 days or less remain or the date has passed. |
 | CARD-24 | When an Inbox, this-week or Pila card is due within the next 7 days (or overdue) and has **no day**, a yellow box at the top of the screen says "Vence en los próximos 7 días · ubicalo en un día" and lists those cards, nearest first, each with its due date and a day selector (choosing a day moves it to this week, as CARD-11). The box disappears when no card needs a day. |
 
+## Dates beyond this week
+
+| Id | Requirement |
+| --- | --- |
+| CARD-33 | "Otra fecha…" in the day selector (CARD-11) and the editor's "Día" accept **any date** from today on. A card whose day is more than 6 days ahead waits in the **Pila as scheduled**: it shows the chip "para el 15 ene" and is listed under "Programadas" (VIEW-09). Choosing one of the next 7 days moves it to this week, as any card. The due date (CARD-23) stays a separate thing: when it must be done by, not when it is planned. |
+| CARD-34 | A scheduled card **moves to this week by itself** when its day comes within the next 7 days: the next time the app opens it is in Esta semana on that day (VIEW-08), with "hoy" days in stage (CARD-12). Nobody has to move it (ADR-0015). |
+| CARD-35 | **Server, daily job** (ADR-0015, Daily job moves scheduled cards into the week): every day at 00:05 Argentina time the Worker moves every Pila card whose day is within the next 7 days to this week, keeping its day; each move is a change like any other (new version, `stateSince` = now, end of its section, CARD-29 to CARD-31) and is audited with actor **`cron`** (CARD-32). Running it twice the same day moves nothing the second time. |
+| CARD-36 | "Volver a la Pila" on a this-week card clears its day (CARD-05), so it is not scheduled; to postpone a card to a later date, choose "Otra fecha…" instead. |
+
+## Repeating cards
+
+| Id | Requirement |
+| --- | --- |
+| CARD-37 | The full editor has "Repetir": "No se repite", "Cada N días", "Cada N semanas" (on one or more days of the week, e.g. lunes y jueves), "Cada N meses" (on day D of the month, e.g. "todos los 1°") and "Cada año" (on the day's date). N is 1 to 99, so "cada semana" is N = 1. A repeating card must have a day: choosing a repeat for a card without a day sets its day to the next date the rule gives. |
+| CARD-38 | A repeating card shows the chip "↻ todos los lunes", "↻ cada 2 semanas (lun, jue)", "↻ todos los 1°", "↻ cada 3 días" or "↻ todos los años". |
+| CARD-39 | **Marking a repeating card done creates the next one** (ADR-0016, Recurring cards spawn the next occurrence when done): a new card with the same text, note, links, project and repeat, no due date and no time, whose day is the first date the rule gives **after the done card's day and not before today** (so a late repetition does not pile up overdue copies). By CARD-26 it lands in this week or, scheduled, in the Pila. The toast says "Hecho · la próxima: lun 21 dic". |
+| CARD-40 | Discarding a repeating card offers two buttons: "Saltear esta" (discards it and creates the next one, as CARD-39) and "Terminar repetición" (discards it and creates nothing). Removing the repeat in the editor stops it too, without discarding. |
+| CARD-41 | "Deshacer" after marking a repeating card done (CARD-08) also takes back the next one: the card it created is discarded (never deleted, ADR-0006) unless it was already done or discarded. |
+
+## Rules the server keeps for dates and repeats
+
+| Id | Requirement |
+| --- | --- |
+| CARD-42 | A `repeat` is `{ every, unit, weekdays?, monthDay? }`: `every` an integer 1–99; `unit` one of `day`, `week`, `month`, `year`; `weekdays` (1 = Monday … 7 = Sunday, at least one, no repeats) only and always with `week`; `monthDay` (1–31) only and always with `month`; a month without that day uses its last day. A card with a repeat must have a day and be in the Inbox, this week or the Pila; anything else is refused. |
+| CARD-43 | **The next repetition is created by the server**, in the same transaction as the change that marks the card done or discards it while keeping its repeat (CARD-39, CARD-40), whoever writes (app, Claude or script): its id is derived from the done card's id and day, so a retry never creates two (ADR-0007), and its `repeatOf` is the done card's id. A discard that also clears the repeat creates none. Each created card has its own audit row (CARD-32). |
+| CARD-44 | When a repeating card **leaves done** back to an open state (Deshacer, CARD-41), the server discards, in the same transaction, the open card whose `repeatOf` is that card's id (if any), with its own audit row. |
+
 ## Rules the server keeps
 
 These hold whoever writes: the app, Claude through the connector, or the import script, so the server enforces
@@ -118,7 +149,7 @@ them. The shape of the API (routes, fields, types, limits, status codes) is the 
 | Id | Requirement |
 | --- | --- |
 | CARD-25 | A new card starts in the **Inbox** unless another state is given; it can be created in the Inbox, this week, the Pila or References, **never directly done or discarded**. It starts with version 1, no position, and its days in stage counted from its creation (`stateSince` = `createdAt`). Without an id, the server gives it one. |
-| CARD-26 | **Only this week's cards have a day and a time.** Moving a card out of this week clears both ("Volver a la Pila", CARD-05); giving a day or a time to a card that will not be in this week is refused. |
+| CARD-26 | **The day decides between this week and the Pila** (CARD-33): when a change or a creation leaves an Inbox, this-week or Pila card with a day, the card is in this week if the day is today or within the next 6 days (or has passed), and in the Pila (scheduled) if it is later. Only this-week cards have a time: moving a card out of this week clears it. "Volver a la Pila" clears the day and the time (CARD-05). A reference, done or discarded card has no day; giving it one, or a time to a card that will not be in this week, is refused. *(changed 2026-12-18)* |
 | CARD-27 | **Links in the text** (CARD-02), whoever writes it: every `http://` or `https://` link in the text is taken out of it and added to the links (after the links sent), and extra spaces are collapsed. If nothing is left of the text, it becomes the first link's site name without `www.` (e.g. `youtube.com`). |
 | CARD-28 | **A retry never duplicates** (ADR-0007, Idempotent creation with client-generated ids): creating again with the same id and the same text (as stored, after CARD-27) returns the existing card and creates nothing; the same id with a different text is refused, with the existing card. |
 | CARD-29 | **Changes carry the version read** (ADR-0005, Optimistic concurrency with an integer `version`): a change touches only the fields sent and adds 1 to the version; a change made with an old version is refused with the current card and changes nothing (CARD-17). |
