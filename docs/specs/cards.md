@@ -28,7 +28,7 @@ in quotes, e.g. "Anotar".
 | `state` | Where it is: see the table below | `estado` |
 | `stateSince` | When the card entered its current state. For a done card, this is when it was done | new (replaces `hechoEn`) |
 | `day` | The date it is planned for, or none. Within the next 7 days the card is in this week; later, it waits in the Pila as **scheduled** (CARD-33) | `dia` + `diaFecha` |
-| `time` | Only for this week's cards: the time it is planned for (`HH:MM`), or none | `hora` |
+| `time` | Only for cards with a day: the time it is planned for (`HH:MM`), or none | `hora` |
 | `dueDate` | Optional due date | `vence` |
 | `position` | Its place in a manually ordered section (CARD-21), or none | `orden` |
 | `repeat` | How it repeats (CARD-37), or none | new |
@@ -104,7 +104,7 @@ in quotes, e.g. "Anotar".
 
 | Id | Requirement |
 | --- | --- |
-| CARD-22 | In **Hoy**, each of today's cards has a time field ("¿A qué hora lo hacés hoy?"). Cards with a time go first, sorted by time; the rest follow in their manual order (CARD-21). A this-week card with a time shows it as a blue chip outside Hoy too. Changing a card's day clears its time. The full editor also has "Hora". |
+| CARD-22 | In **Hoy**, each of today's cards has a time field ("¿A qué hora lo hacés hoy?"). Cards with a time go first, sorted by time; the rest follow in their manual order (CARD-21). A card with a time shows it as a blue chip outside Hoy too, scheduled ones included ("para el 15 ene · 10:00"). Changing a card's day clears its time. The full editor also has "Hora". |
 
 ## Due date
 
@@ -126,9 +126,9 @@ in quotes, e.g. "Anotar".
 
 | Id | Requirement |
 | --- | --- |
-| CARD-37 | The full editor has "Repetir": "No se repite", "Cada N días", "Cada N semanas" (on one or more days of the week, e.g. lunes y jueves), "Cada N meses" (on day D of the month, e.g. "todos los 1°") and "Cada año" (on the day's date). N is 1 to 99, so "cada semana" is N = 1. A repeating card must have a day: choosing a repeat for a card without a day sets its day to the next date the rule gives. |
+| CARD-37 | The full editor has "Repetir": "No se repite", "Cada N días", "Cada N semanas" (on one or more days of the week, e.g. lunes y jueves), "Cada N meses" (on day D of the month, e.g. "todos los 1°") and "Cada año" (on the day's date). N is 1 to 99, so "cada semana" is N = 1. A repeating card needs a day to count from. Choosing a repeat on a card without a day fills the editor's "Día" with the first date the rule gives from today on ("todos los lunes" chosen on a Thursday → next Monday; "todos los 1°" on 18 Dec → 1 Jan), which can be changed before "Guardar". |
 | CARD-38 | A repeating card shows the chip "↻ todos los lunes", "↻ cada 2 semanas (lun, jue)", "↻ todos los 1°", "↻ cada 3 días" or "↻ todos los años". |
-| CARD-39 | **Marking a repeating card done creates the next one** (ADR-0016, Recurring cards spawn the next occurrence when done): a new card with the same text, note, links, project and repeat, no due date and no time, whose day is the first date the rule gives **after the done card's day and not before today** (so a late repetition does not pile up overdue copies). By CARD-26 it lands in this week or, scheduled, in the Pila. The toast says "Hecho · la próxima: lun 21 dic". |
+| CARD-39 | **Marking a repeating card done creates the next one** (ADR-0016, Recurring cards spawn the next occurrence when done): a new card with the same text, note, links, project and repeat, the same time, no due date, whose day is the first date the rule gives **after the done card's day and not before today** (so a late repetition does not pile up overdue copies). Example, "todos los 14": the card for 14 Jan done on 17 Jan → the next is 14 Feb; done on 20 Feb instead → 14 Mar. By CARD-26 it lands in this week or, scheduled, in the Pila. The toast says "Hecho · la próxima: lun 21 dic". |
 | CARD-40 | Discarding a repeating card offers two buttons: "Saltear esta" (discards it and creates the next one, as CARD-39) and "Terminar repetición" (discards it and creates nothing). Removing the repeat in the editor stops it too, without discarding. |
 | CARD-41 | "Deshacer" after marking a repeating card done (CARD-08) also takes back the next one: the card it created is discarded (never deleted, ADR-0006) unless it was already done or discarded. |
 
@@ -149,7 +149,7 @@ them. The shape of the API (routes, fields, types, limits, status codes) is the 
 | Id | Requirement |
 | --- | --- |
 | CARD-25 | A new card starts in the **Inbox** unless another state is given; it can be created in the Inbox, this week, the Pila or References, **never directly done or discarded**. It starts with version 1, no position, and its days in stage counted from its creation (`stateSince` = `createdAt`). Without an id, the server gives it one. |
-| CARD-26 | **The day decides between this week and the Pila** (CARD-33): when a change or a creation leaves an Inbox, this-week or Pila card with a day, the card is in this week if the day is today or within the next 6 days (or has passed), and in the Pila (scheduled) if it is later. Only this-week cards have a time: moving a card out of this week clears it. "Volver a la Pila" clears the day and the time (CARD-05). A reference, done or discarded card has no day; giving it one, or a time to a card that will not be in this week, is refused. *(changed 2026-12-18)* |
+| CARD-26 | **The day decides between this week and the Pila** (CARD-33): when a change or a creation leaves an Inbox, this-week or Pila card with a day, the card is in this week if the day is today or within the next 6 days (or has passed), and in the Pila (scheduled) if it is later. **A time needs a day**: a card can have a time only while it has a day, in this week or scheduled in the Pila; clearing the day clears the time. "Volver a la Pila" clears the day and the time (CARD-05). A reference, done or discarded card has no day; giving it one, or giving a time to a card without a day, is refused. *(changed 2026-12-18)* |
 | CARD-27 | **Links in the text** (CARD-02), whoever writes it: every `http://` or `https://` link in the text is taken out of it and added to the links (after the links sent), and extra spaces are collapsed. If nothing is left of the text, it becomes the first link's site name without `www.` (e.g. `youtube.com`). |
 | CARD-28 | **A retry never duplicates** (ADR-0007, Idempotent creation with client-generated ids): creating again with the same id and the same text (as stored, after CARD-27) returns the existing card and creates nothing; the same id with a different text is refused, with the existing card. |
 | CARD-29 | **Changes carry the version read** (ADR-0005, Optimistic concurrency with an integer `version`): a change touches only the fields sent and adds 1 to the version; a change made with an old version is refused with the current card and changes nothing (CARD-17). |

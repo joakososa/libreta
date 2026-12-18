@@ -18,7 +18,7 @@ done.
 - **The server creates the next card** in the same transaction as the change that marks the card done (or discards
   it with "Saltear esta"), whoever writes: app, Claude through the connector, or a script (CARD-43). Its day is the
   first date the rule gives after the done card's day and not before today, so a late repetition never creates
-  overdue copies. It copies text, note, links, project and repeat; not the due date or the time.
+  overdue copies. It copies text, note, links, project, repeat and time; not the due date.
 - The new card's id is derived from the done card's id and day (a UUID v5), so a retried request never creates two
   (ADR-0007); its `repeatOf` names the card it came from.
 - "Deshacer" (a done card going back to an open state) discards the card it created, if that one is still open
