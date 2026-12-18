@@ -7,6 +7,7 @@ import {
   apiGet,
   type Card,
   apiPatch,
+  apiProject,
   card,
   dayName,
   goTab,
@@ -367,6 +368,14 @@ test.describe("links, search and Claude", () => {
     await expect(page.locator(".sec h3", { hasText: "Descartado" })).toBeVisible();
     await page.getByLabel("Buscar").fill("");
     await expect(page.getByRole("tab", { name: /^Inbox/ })).toHaveAttribute("aria-selected", "true");
+  });
+
+  test("CARD-19 search finds a card by its project's name", async ({ page, request }) => {
+    const p = await apiProject(request, { name: unique("Odontólogo") });
+    const c = await apiCreate(request, { text: unique("pedir turno"), state: "backlog", projectId: p.id });
+    await open(page);
+    await page.getByLabel("Buscar").fill(p.name.replace("ó", "o").toUpperCase());
+    await expect(card(page, c.text)).toBeVisible();
   });
 
   test("CARD-20 'Trabajar con Claude' opens claude.ai with a prompt naming the card", async ({ page, request }) => {

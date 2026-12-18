@@ -7,7 +7,7 @@ cards (`mockCards` in `e2e/helpers.ts`), so what each tab shows does not depend 
 | Requirement | Test | What it proves |
 | --- | --- | --- |
 | VIEW-01: layout and tabs | `VIEW-01 title, date, writing box, search and the tabs in order` | Today's date in Argentina time; tabs in the agreed order |
-| VIEW-02: counts on tabs | `VIEW-02 Inbox, Hoy, Esta semana and Pila show how many cards they hold`, `VIEW-02 no number when a tab is empty` | Overdue cards count in Hoy; Referencias shows no number |
+| VIEW-02: counts on tabs | `VIEW-02 Inbox, Hoy, Esta semana and Pila show how many cards they hold`, `VIEW-02 no number when a tab is empty` | Overdue cards count in Hoy; Referencias shows no number. Proyectos: see PRJ-35 in `docs/tests/projects.md` |
 | VIEW-03: last tab remembered | `VIEW-03 reopens on the tab that was open last time` | Reopening lands where you were |
 | VIEW-04: empty tabs explain themselves | `VIEW-04 an empty tab explains what goes there` | No blank screen |
 | VIEW-05: Spanish, 360 px, dark mode | `VIEW-05 is in Spanish, fits 360 px and has a dark mode` | No horizontal scroll on a phone; the dark scheme changes the colors |

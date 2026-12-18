@@ -122,8 +122,8 @@ Commits in a PR follow that order (tests commit, then implementation commit) whe
 | 10 | Import script + tests (`MIG-*`); inputs and output kept in the private context repo | Done (2026-12-08, #10) |
 | 11 | Rename to libreta (Worker, domain, D1) + README setup and import steps; then Joaquin runs the setup, the import and a week side by side | Done (2026-12-08, #11). Setup and import run by Joaquin (2026-12-08): 184 cards, 19 projects. Side by side until ~2026-12-15, then the artifact is frozen with his OK |
 | 14 | `docs`: new features of 2026-12-18 (specs `CARD-33`–`44`, `PRJ-25`–`40`, `REP-*`, changed rows marked; ADR-0015, ADR-0016) | Done (2026-12-18, #14) |
-| 15 | PWA card shortcuts: "Descartar" in the week (CARD-05), Ctrl+Enter (CARD-15), task from a project page (PRJ-26), quick project sheet (PRJ-27) | In review |
-| 16 | PWA Proyectos tab: colour circles (PRJ-25), project count (PRJ-35), project search (PRJ-33), Pila filter (PRJ-34) | Planned |
+| 15 | PWA card shortcuts: "Descartar" in the week (CARD-05), Ctrl+Enter (CARD-15), task from a project page (PRJ-26), quick project sheet (PRJ-27) | Done (2026-12-18, #15) |
+| 16 | PWA Proyectos tab: colour circles (PRJ-25), project count (PRJ-35), project search (PRJ-33), Pila filter (PRJ-34) | In review |
 | 17 | Projects server: `kind`, `position`, `completedAt` (PRJ-36 to PRJ-40): migration, contract, API, MCP, audit | Planned |
 | 18 | PWA projects: priority (PRJ-28), maintenance (PRJ-29), complete and celebrate (PRJ-30, PRJ-32), en curso (PRJ-31); then the 6 "Mantenimiento …" projects are renamed and set to maintenance through the connector, with Joaquin's OK | Planned |
 | 19 | Scheduled dates: day rule (CARD-26), "Otra fecha…" (CARD-33, CARD-34, CARD-36), read-time rule (CARD-35, ADR-0015), Pila "Programadas" (VIEW-09) | Planned |

@@ -254,6 +254,37 @@ form.add.sub { flex-wrap: wrap; }
 .hint-inline { color: var(--muted); font-size: 12.5px; }
 body.sheet-open { overflow: hidden; }
 
+/* PRJ-25: the colour field as circles, two rows of five on a phone. */
+.colors { border: none; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.color-legend { font-size: 12px; color: var(--muted); padding: 0; margin-bottom: 4px; }
+.color-name { color: var(--ink); }
+.swatches { display: grid; grid-template-columns: repeat(5, 36px); gap: 10px 14px; }
+@media (min-width: 560px) { .swatches { grid-template-columns: repeat(10, 36px); } }
+.swatch-inherit { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--ink); }
+.editor label.swatch { position: relative; display: block; width: 36px; height: 36px; border-radius: 50%; cursor: pointer; flex: none; }
+.swatch.inherit { background-image: repeating-linear-gradient(45deg, transparent 0 4px, rgba(255, 255, 255, 0.45) 4px 7px) !important; }
+.editor .swatch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.swatch:has(input:checked) { box-shadow: 0 0 0 3px var(--sheet), 0 0 0 5px var(--ink); }
+.swatch:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 5px; }
+
+/* PRJ-33: projects found by the search box. */
+.presults { display: flex; flex-direction: column; }
+.presult { display: flex; align-items: center; gap: 10px; min-height: 44px; border: none; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; padding: 0 14px 0 40px; text-align: left; font-size: 15px; overflow-wrap: anywhere; }
+.presult:hover { background: var(--accent-soft); }
+
+/* PRJ-34: filtering the Pila from the badge list. */
+.ppop .pop-pick { width: 100%; border: none; border-radius: 0; background: transparent; text-align: left; color: var(--ink); }
+.ppop .pop-pick:hover { background: var(--accent-soft); }
+.ppop button.pop-none { display: block; color: var(--muted); padding: 8px 12px 4px; }
+.ppop .pop-sum { display: flex; align-items: center; list-style: none; cursor: pointer; }
+.ppop .pop-sum::-webkit-details-marker { display: none; }
+.ppop .pop-sum .pop-pick { flex: 1; min-width: 0; }
+.pop-toggle { order: 2; padding: 6px 12px; color: var(--muted); }
+.pop-toggle::before { content: "▸"; }
+.ppop details[open] > .pop-sum .pop-toggle::before { content: "▾"; }
+.pfilter { display: flex; align-items: center; gap: 6px; width: fit-content; max-width: calc(100% - 54px); margin: 6px 14px 4px 40px; padding: 3px 4px 3px 12px; border-radius: 99px; background: var(--accent-soft); color: var(--accent); font-size: 13px; overflow-wrap: anywhere; }
+.pfilter-x { border: none; background: transparent; color: var(--accent); padding: 2px 8px; font-size: 13px; }
+
 @media (max-width: 480px) {
   .editor { grid-template-columns: 1fr; }
   h1 { font-size: 28px; }
