@@ -149,11 +149,11 @@ test.describe("projects on cards", () => {
     await open(page);
     await goTab(page, "Pila");
     await card(page, c.text).getByRole("button", { name: "Editar" }).click();
-    const options = await page.getByLabel("Proyecto").locator("option").allTextContents();
+    const options = await page.getByLabel("Proyecto", { exact: true }).locator("option").allTextContents();
     expect(options[0]).toBe("Sin proyecto");
     expect(options).toContain(`${top.name} › ${sub.name}`);
     expect(options).not.toContain(gone.name);
-    await page.getByLabel("Proyecto").selectOption({ label: `${top.name} › ${sub.name}` });
+    await page.getByLabel("Proyecto", { exact: true }).selectOption({ label: `${top.name} › ${sub.name}` });
     await page.getByRole("button", { name: "Guardar" }).click();
     await expect.poll(async () => (await apiGet(request, c.id)).projectId).toBe(sub.id);
     // CARD-13 still holds: changing the project keeps the days in stage.
@@ -322,7 +322,7 @@ test.describe("Proyectos tab and project page", () => {
     await expect(card(page, c.text).locator('[data-chip="project"]')).toHaveText(`${p.name} › ${sub.name}`);
     await card(page, c.text).getByRole("button", { name: "Editar" }).click();
     // The card's own (archived) project stays selectable, so saving does not drop it; other archived ones are not listed.
-    await expect(page.getByLabel("Proyecto")).toHaveValue(sub.id);
+    await expect(page.getByLabel("Proyecto", { exact: true })).toHaveValue(sub.id);
     await page.getByRole("button", { name: "Cancelar" }).click();
 
     await goTab(page, "Proyectos");

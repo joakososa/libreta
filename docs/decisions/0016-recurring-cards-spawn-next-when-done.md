@@ -1,6 +1,6 @@
 # ADR-0016: Repeating cards create the next one when they are done
 
-- Status: Proposed
+- Status: Accepted (2026-12-18)
 - Date: 2026-12-18
 
 ## Context

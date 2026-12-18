@@ -1,6 +1,6 @@
 # ADR-0015: Scheduled cards enter the week when read, not by a job
 
-- Status: Proposed
+- Status: Accepted (2026-12-18)
 - Date: 2026-12-18
 
 ## Context

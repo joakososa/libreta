@@ -53,6 +53,7 @@ let badge = null; // the projects counter's list is open: "hover" or "click" (PR
 let query = "";
 let editing = null; // id of the card open in the full editor
 let inline = null; // { id, field } being edited in place
+let picking = null; // id of the card whose project is being chosen in the sheet (PRJ-27)
 let drag = null;
 let dirty = false; // a refresh arrived while editing or dragging (VIEW-15)
 let loading = false;
@@ -309,9 +310,18 @@ function projectOptions(selectedId) {
 /** PRJ-07: the project's path in its colour; shortened in the middle by fitChips() when it does not fit. */
 function projectChip(card) {
   const p = findProject(card.projectId);
-  if (!p) return "";
+  // PRJ-27: open cards and references can get a project in one tap; done and discarded ones keep theirs.
+  const canPick = ["inbox", "week", "backlog", "reference"].includes(card.state) && !card.pending;
+  const off = isOffline() ? " disabled" : ""; // CAP-07
+  if (!p) {
+    return canPick
+      ? `<button type="button" class="chip pick-add" data-act="pick" data-id="${esc(card.id)}"${off}>+ proyecto</button>`
+      : "";
+  }
   const path = pathOf(p);
-  return `<button type="button" class="chip project" data-chip="project" data-project="${esc(p.id)}" data-path="${esc(JSON.stringify(path))}" title="${esc(path.join(" › "))}" style="--pc: var(--pc-${colorOf(p) ?? "none"})">${esc(path.join(" › "))}</button>`;
+  const chip = `<button type="button" class="chip project" data-chip="project" data-project="${esc(p.id)}" data-path="${esc(JSON.stringify(path))}" title="${esc(path.join(" › "))}" style="--pc: var(--pc-${colorOf(p) ?? "none"})">${esc(path.join(" › "))}</button>`;
+  if (!canPick) return chip;
+  return `<span class="pchip-row">${chip}<button type="button" class="chip pick-more" data-act="pick" data-id="${esc(card.id)}" aria-label="Cambiar proyecto" title="Cambiar proyecto" style="--pc: var(--pc-${colorOf(p) ?? "none"})"${off}>▾</button></span>`;
 }
 
 function fitChips() {
@@ -445,7 +455,11 @@ function cardHtml(card, { group = null, todayList = false } = {}) {
       todayList && isToday(card)
         ? `<input type="time" class="time-in" data-act="time" data-id="${id}" value="${esc(card.time ?? "")}" aria-label="Hora para hoy" title="¿A qué hora lo hacés hoy?"${off}>`
         : "";
-    actions = timeInput + daySelect(card, "Sin día") + btn("Volver a la Pila", "to", 'data-to="backlog"');
+    actions =
+      timeInput +
+      daySelect(card, "Sin día") +
+      btn("Volver a la Pila", "to", 'data-to="backlog"') +
+      btn("Descartar", "to", 'data-to="discarded"', "ghost danger");
   } else if (s === "backlog") {
     actions =
       daySelect(card, "A esta semana…") +
@@ -478,6 +492,12 @@ function cardHtml(card, { group = null, todayList = false } = {}) {
 
 const section = (title, list, group, opts = {}) =>
   list.length ? `<div class="sec"><h3>${esc(title)}</h3></div>${opts.hint ? `<p class="hint">${esc(opts.hint)}</p>` : ""}${list.map((c) => cardHtml(c, { group, ...opts })).join("")}` : "";
+/** PRJ-26: the open project's page, when the box writes tasks into it. */
+const boxProject = () => {
+  if (tab !== "proyectos" || query) return null;
+  const p = findProject(openProject);
+  return p && !hiddenProject(p) ? p : null;
+};
 const empty = (title, body) => `<div class="empty"><strong>${esc(title)}</strong>${esc(body)}</div>`;
 
 /** Cards written here and not confirmed by the server yet, shown where they will land. */
@@ -615,10 +635,14 @@ function renderProjectPage(p) {
   }
   html += `</div>`;
   const own = cards.filter((c) => c.projectId === p.id);
+  const known = new Set(cards.map((c) => c.id));
+  const waiting = pending()
+    .filter((x) => x.projectId === p.id && !known.has(x.id))
+    .map((x) => ({ ...x, pending: true, stateSince: x.createdAt })); // PRJ-26, CAP-06
   const sorted = (state) => own.filter((c) => c.state === state).sort(oldest);
   const week = own.filter((c) => c.state === "week").sort((a, b) => String(a.day ?? "9").localeCompare(String(b.day ?? "9")) || oldest(a, b));
   const done = own.filter((c) => c.state === "done").sort(newest);
-  const body = section("Esta semana", week, null) + section("Pila", sorted("backlog"), null) + section("Inbox", sorted("inbox"), null) + section("Hechas", done, null);
+  const body = section("Esta semana", week, null) + section("Pila", [...waiting, ...sorted("backlog")], null) + section("Inbox", sorted("inbox"), null) + section("Hechas", done, null);
   return html + (body || `<p class="hint top">Todavía no hay tareas en este proyecto. Elegilo en «Proyecto» al editar una tarjeta.</p>`);
 }
 
@@ -728,7 +752,15 @@ function draw() {
   const input = $("#add-input");
   input.disabled = !canAdd;
   $("#add-btn").disabled = !canAdd;
-  input.placeholder = tab === "proyectos" ? "Nuevo proyecto…" : canAdd ? `Anotá en ${ADD_TO[tab]}…` : "Elegí otra pestaña para anotar";
+  const host = boxProject();
+  input.placeholder = host
+    ? `Nueva tarea en ${host.name}…` // PRJ-26
+    : tab === "proyectos"
+      ? "Nuevo proyecto…"
+      : canAdd
+        ? `Anotá en ${ADD_TO[tab]}…`
+        : "Elegí otra pestaña para anotar";
+  $("#add-btn").textContent = host ? "Agregar" : "Anotar";
   for (const b of document.querySelectorAll("nav.tabs button")) {
     b.setAttribute("aria-selected", String(!query && b.dataset.tab === tab));
   }
@@ -825,7 +857,26 @@ function replace(card, persist = true) {
 
 const MOVE_TOAST = { week: "Movido a Esta semana", backlog: "Movido a la Pila", reference: "Movido a Referencias", discarded: "Descartado" };
 
+/** What "Deshacer" needs to put a card back exactly as it was (CARD-08, CARD-05). */
+function snapshot(card) {
+  const before = { state: card.state, stateSince: card.stateSince, position: card.position ?? null };
+  if (card.state === "week") Object.assign(before, { day: card.day ?? null, time: card.time ?? null });
+  return before;
+}
+
 function moveTo(card, state) {
+  if (state === "discarded" && card.state === "week") {
+    // CARD-05: discarding from the week can be taken back for 6 seconds.
+    const before = snapshot(card);
+    write(card.id, { state });
+    return toast("Descartado", {
+      label: "Deshacer",
+      run: () => {
+        write(card.id, before);
+        toast("Vuelve a donde estaba");
+      },
+    });
+  }
   const patch = { state };
   if (state === "week" && card.state !== "week") patch.day = null;
   write(card.id, patch);
@@ -834,8 +885,7 @@ function moveTo(card, state) {
 
 /** CARD-08: done, with "Deshacer" that puts the card back exactly as it was. */
 function markDone(card) {
-  const before = { state: card.state, stateSince: card.stateSince, position: card.position ?? null };
-  if (card.state === "week") Object.assign(before, { day: card.day ?? null, time: card.time ?? null });
+  const before = snapshot(card);
   write(card.id, { state: "done" });
   const project = findProject(card.projectId);
   const top = project && topOf(project);
@@ -989,6 +1039,7 @@ async function sendPending() {
     const body = { id: p.id, text: p.text, state: p.state };
     if (p.day) body.day = p.day;
     if (p.links?.length) body.links = p.links;
+    if (p.projectId) body.projectId = p.projectId;
     const { status, data } = await sendQueued("/api/cards", body);
     if (status === 201 || status === 200) {
       sent += 1;
@@ -1045,6 +1096,20 @@ $("#add-form").addEventListener("submit", async (event) => {
   const input = $("#add-input");
   const text = input.value.trim();
   if (!text || tab === "archivo") return; // CARD-03
+  const host = boxProject();
+  if (host) {
+    // PRJ-26: on a project's page the box writes a task down in that project's Pila.
+    input.value = "";
+    savePending([...pending(), { id: crypto.randomUUID(), text, state: "backlog", day: null, projectId: host.id, createdAt: new Date().toISOString() }]);
+    render();
+    toast(`Anotado en la Pila de ${host.name}`);
+    try {
+      if (!(await sendPending())) clearNotice();
+    } catch (error) {
+      handleError(error);
+    }
+    return render();
+  }
   if (tab === "proyectos" && !query) {
     // PRJ-01: in Proyectos the box creates a top-level project.
     if (await createProject(text)) input.value = "";
@@ -1160,7 +1225,7 @@ document.addEventListener("click", (event) => {
   if (!el || el.tagName === "SELECT" || el.tagName === "INPUT") return;
   const act = el.dataset.act;
   const card = find(el.dataset.id);
-  if (isOffline() && ["up", "down", "to", "inline", "edit", "addlink"].includes(act)) return; // CAP-07
+  if (isOffline() && ["up", "down", "to", "inline", "edit", "addlink", "pick"].includes(act)) return; // CAP-07
 
   if ((act === "up" || act === "down") && card) {
     const item = el.closest(".item[data-group]");
@@ -1177,6 +1242,8 @@ document.addEventListener("click", (event) => {
     else document.querySelector(`.item[data-item="${CSS.escape(card.id)}"] .grip`)?.focus();
   } else if (act === "to" && card) {
     moveTo(card, el.dataset.to);
+  } else if (act === "pick" && card) {
+    openSheet(card);
   } else if (act === "inline" && card) {
     if (event.target.closest("a")) return;
     editing = null;
@@ -1342,6 +1409,9 @@ function autosize(ta) {
   ta.style.height = `${ta.scrollHeight}px`;
 }
 
+/** A touch screen with no mouse or trackpad, so no physical keyboard is assumed (CARD-15). */
+const touchOnly = () => matchMedia("(hover: none) and (pointer: coarse)").matches;
+
 /** CARD-15: Enter or leaving the field saves, Escape cancels. */
 function finishInline(ta, save) {
   if (!inline || inline.id !== ta.dataset.inline) return;
@@ -1361,7 +1431,15 @@ document.addEventListener("input", (event) => {
 document.addEventListener("keydown", (event) => {
   const ta = event.target;
   if (ta.dataset?.inline) {
-    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    const note = ta.dataset.field === "note";
+    if (event.key === "Enter" && note && event.ctrlKey && !event.isComposing) {
+      // CARD-15: Ctrl+Enter is a line break in the note (Shift+Enter already is, natively).
+      event.preventDefault();
+      ta.setRangeText("\n", ta.selectionStart, ta.selectionEnd, "end");
+      autosize(ta);
+    } else if (event.key === "Enter" && note && touchOnly()) {
+      // CARD-15: no Ctrl on a phone's keyboard, so Enter is a line break there; leaving the field saves.
+    } else if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
       finishInline(ta, true);
     } else if (event.key === "Escape") {
@@ -1369,6 +1447,11 @@ document.addEventListener("keydown", (event) => {
       finishInline(ta, false);
     }
     return;
+  }
+  if (event.key === "Enter" && event.ctrlKey && ta.closest?.("form[data-form]")) {
+    // CARD-16: Ctrl+Enter saves the full editor; Enter in its note is a line break.
+    event.preventDefault();
+    return ta.closest("form[data-form]").requestSubmit();
   }
   const grip = ta.closest?.(".grip");
   if (grip && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
@@ -1392,6 +1475,85 @@ $("#search-input").addEventListener("input", (event) => {
     editing = null;
     draw();
   }, 120);
+});
+
+// ---------- choosing a project in one tap (PRJ-27) ----------
+
+/** PRJ-31: a project is en curso when it or a sub-project has a this-week card. */
+const enCurso = (p) => inProject(p).some((c) => c.state === "week");
+
+function sheetRows(q) {
+  const active = tree()
+    .map(({ project }) => project)
+    .filter((p) => !p.pending);
+  const match = (p) => !q || fold(pathOf(p).join(" › ")).includes(fold(q));
+  const row = (p) =>
+    `<button type="button" class="sheet-row" data-pick="${esc(p.id)}"><span class="dot" style="background: var(--pc-${colorOf(p) ?? "none"})" aria-hidden="true"></span><span class="sheet-name">${esc(pathOf(p).join(" › "))}</span></button>`;
+  const groups = [
+    ["En curso", active.filter((p) => enCurso(p))],
+    ["Por prioridad", active.filter((p) => !enCurso(p))],
+  ];
+  const html = groups
+    .map(([title, list]) => [title, list.filter(match)])
+    .filter(([, list]) => list.length)
+    .map(([title, list]) => `<div class="sheet-group">${esc(title)}</div>${list.map(row).join("")}`)
+    .join("");
+  return html || `<p class="sheet-empty">Ningún proyecto dice «${esc(q)}».</p>`;
+}
+
+function openSheet(card) {
+  picking = card.id;
+  let el = $("#sheet");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "sheet";
+    document.body.appendChild(el);
+  }
+  el.innerHTML = `<div class="sheet-backdrop" data-sheet="close"></div>
+    <div class="sheet-panel" role="dialog" aria-modal="true" aria-label="Elegir proyecto">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <p class="sheet-for">Proyecto para <strong>${esc(card.text)}</strong></p>
+      <input type="search" class="search sheet-search" aria-label="Buscar proyecto" placeholder="Buscar proyecto…" autocomplete="off">
+      <div class="sheet-list">${sheetRows("")}</div>
+      <div class="sheet-foot"><span class="hint-inline">Un toque guarda</span><button type="button" class="ghost" data-pick="">Sin proyecto</button></div>
+    </div>`;
+  el.hidden = false;
+  document.body.classList.add("sheet-open");
+  el.querySelector(".sheet-search").focus({ preventScroll: true });
+}
+
+function closeSheet() {
+  picking = null;
+  const el = $("#sheet");
+  if (el) {
+    el.hidden = true;
+    el.innerHTML = "";
+  }
+  document.body.classList.remove("sheet-open");
+}
+
+document.addEventListener("input", (event) => {
+  if (!event.target.matches?.(".sheet-search")) return;
+  $("#sheet .sheet-list").innerHTML = sheetRows(event.target.value.trim());
+});
+document.addEventListener("click", (event) => {
+  if (!picking) return;
+  if (event.target.closest('[data-sheet="close"]')) return closeSheet();
+  const pick = event.target.closest("[data-pick]");
+  if (!pick) return;
+  const card = find(picking);
+  const projectId = pick.dataset.pick || null;
+  closeSheet();
+  if (!card || (card.projectId ?? null) === projectId) return;
+  write(card.id, { projectId }); // keeps its days in stage and its place (PRJ-23); CARD-17 on a stale version
+  const p = findProject(projectId);
+  toast(p ? `Proyecto: ${pathOf(p).join(" › ")}` : "Sin proyecto");
+});
+document.addEventListener("keydown", (event) => {
+  if (picking && event.key === "Escape") {
+    event.preventDefault();
+    closeSheet();
+  }
 });
 
 // ---------- drag to reorder (CARD-21) ----------
