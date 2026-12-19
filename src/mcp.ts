@@ -33,7 +33,9 @@ const CONTENT_WARNING =
 
 const CARD_STATES =
   "States: inbox (ideas not refined yet), week (this week; with a day it is planned for that day, and day = today " +
-  "means it is in Hoy), backlog (the Pila: pending, not this week), reference (kept to consult), done, discarded.";
+  "means it is in Hoy), backlog (the Pila: pending, not this week; with a day it is scheduled for that later date), " +
+  "reference (kept to consult), done, discarded. The day decides: an open card with a day within the next 7 days " +
+  "is in week, with a later day it waits in backlog; changing the state without a day clears the day.";
 
 const uuid = { type: "string", format: "uuid" };
 const date = { type: ["string", "null"], pattern: "^\\d{4}-\\d{2}-\\d{2}$" };
@@ -50,8 +52,12 @@ const cardFields = {
       additionalProperties: false,
     },
   },
-  day: { ...date, description: "Only for state week: the day it is planned for (YYYY-MM-DD, within the next 7 days)." },
-  time: { type: ["string", "null"], pattern: "^\\d{2}:\\d{2}$", description: "Only for state week: HH:MM." },
+  day: {
+    ...date,
+    description: "The day it is planned for (YYYY-MM-DD), any date. Only for inbox, week and backlog: within the next " +
+      "7 days the card is in week; later, it is scheduled in backlog.",
+  },
+  time: { type: ["string", "null"], pattern: "^\\d{2}:\\d{2}$", description: "HH:MM. Only with a day." },
   dueDate: { ...date, description: "Due date (YYYY-MM-DD)." },
   projectId: { type: ["string", "null"], format: "uuid", description: "The project it belongs to, or null." },
 };
