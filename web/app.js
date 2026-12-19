@@ -28,7 +28,7 @@ const STATE_LABEL = {
 };
 const MOVED_TO = { week: "Esta semana", backlog: "la Pila", reference: "Referencias", inbox: "el Inbox" };
 const ADD_TO = { inbox: "el Inbox", hoy: "Hoy", semana: "Esta semana", pila: "la Pila", referencias: "Referencias" };
-const TABS = ["inbox", "hoy", "semana", "pila", "proyectos", "referencias", "archivo"];
+const TABS = ["inbox", "hoy", "semana", "pila", "proyectos", "reporte", "referencias", "archivo"];
 // The API's palette (src/projects.ts), named in Spanish; CSS gives each one a light and a dark shade.
 const COLOR_LABEL = {
   red: "Rojo",
@@ -56,6 +56,7 @@ let pilaFilter = null; // PRJ-34: the Pila shows only this project's subtree (""
 let query = "";
 let editing = null; // id of the card open in the full editor
 let otherDay = null; // id of the card whose day selector shows the calendar ("Otra fecha…", CARD-33)
+let reportWeek = null; // Monday of the week the Reporte tab shows; null = the current week (REP-02)
 let discardAsk = null; // id of the repeating card asking "Saltear esta" or "Terminar repetición" (CARD-40)
 let inline = null; // { id, field } being edited in place
 let picking = null; // id of the card whose project is being chosen in the sheet (PRJ-27)
@@ -970,6 +971,100 @@ function renderReferencias() {
   return section("Referencias", list, "referencias");
 }
 
+// ---------- weekly report (REP-*) ----------
+
+const MONTH_SHORT = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic"];
+/** REP-01: Monday of the week `iso` is in (weeks run Monday to Sunday, Argentina time). */
+const mondayOf = (iso) => addDays(iso, 1 - isoWeekday(iso));
+/** REP-03: the cards marked done in the week starting on `mon`. */
+const doneIn = (mon) => {
+  const sun = addDays(mon, 6);
+  return cards.filter((c) => c.state === "done" && c.stateSince && isoDay(new Date(c.stateSince)) >= mon && isoDay(new Date(c.stateSince)) <= sun);
+};
+
+/** REP-02: "Semana del 14 al 20 de dic", or "Semana del 28 dic al 3 ene" across two months. */
+function weekTitle(mon) {
+  const sun = addDays(mon, 6);
+  const d = (iso) => Number(iso.slice(8));
+  const m = (iso) => MONTH_SHORT[Number(iso.slice(5, 7)) - 1];
+  return m(mon) === m(sun) ? `Semana del ${d(mon)} al ${d(sun)} de ${m(sun)}` : `Semana del ${d(mon)} ${m(mon)} al ${d(sun)} ${m(sun)}`;
+}
+
+/** REP-04: "+2 vs. la semana pasada (18)", "−3 vs. …" or "igual que la semana pasada". */
+function weekDelta(now, before) {
+  if (now === before) return "igual que la semana pasada";
+  return `${now > before ? "+" : "−"}${Math.abs(now - before)} vs. la semana pasada (${before})`;
+}
+
+function renderReporte() {
+  const current = mondayOf(todayISO());
+  const mon = reportWeek ?? current;
+  const done = doneIn(mon);
+  const nav = `<div class="rep-nav">
+    <button type="button" class="ghost" data-week="-1" aria-label="Semana anterior">‹</button>
+    <h3 class="rep-title">${esc(weekTitle(mon))}</h3>
+    <button type="button" class="ghost" data-week="1" aria-label="Semana siguiente"${mon >= current ? " disabled" : ""}>›</button>
+  </div>`;
+
+  // REP-06: projects completed that week.
+  const sun = addDays(mon, 6);
+  const completedNow = projects
+    .filter((p) => p.completedAt && isoDay(new Date(p.completedAt)) >= mon && isoDay(new Date(p.completedAt)) <= sun)
+    .sort(byName);
+  const completedHtml = completedNow.length
+    ? `<div class="sec"><h3>Completados esta semana</h3></div><div class="rep-completed">${completedNow
+        .map((p) => `<div class="rep-row">${dot(p)}<span class="rep-name">${esc(p.name)}</span><span class="star">★ ${doneCount(p)}</span></div>`)
+        .join("")}</div>`
+    : "";
+
+  if (!done.length) return nav + empty("Ninguna tarea hecha esta semana.", "") + completedHtml; // REP-07
+
+  const totalHtml = `<div class="rep-head"><span class="rep-total">${done.length}</span><span class="rep-label">tareas hechas</span>
+    <span class="rep-delta">${esc(weekDelta(done.length, doneIn(addDays(mon, -7)).length))}</span></div>`;
+
+  // REP-05: by top-level project (sub-projects counted in it), most first, ties by priority; "Sin proyecto" last.
+  const byTop = new Map();
+  let loose = 0;
+  for (const c of done) {
+    const p = findProject(c.projectId);
+    if (!p) {
+      loose += 1;
+      continue;
+    }
+    const top = topOf(p);
+    if (!byTop.has(top.id)) byTop.set(top.id, { top, n: 0, own: new Map() });
+    const entry = byTop.get(top.id);
+    entry.n += 1;
+    entry.own.set(p.id, (entry.own.get(p.id) ?? 0) + 1);
+  }
+  const rows = [...byTop.values()].sort((a, b) => b.n - a.n || bySibling(a.top, b.top));
+  const max = Math.max(loose, ...rows.map((r) => r.n));
+  const bar = (n, color) =>
+    `<span class="rep-bar" style="--pc: var(--pc-${color ?? "none"})"><i style="width: ${Math.round((100 * n) / max)}%"></i></span>`;
+  const row = (p, name, n, cls = "rep-row") =>
+    `<div class="${cls}">${p ? dot(p) + wrench(p) : `<span class="dot" aria-hidden="true"></span>`}<span class="rep-name">${esc(name)}</span><span class="rep-n">${n}</span>${bar(n, p ? colorOf(p) : null)}</div>`;
+  const projectsHtml = rows
+    .map(({ top, n, own }) => {
+      const subs = [...own.entries()].filter(([id]) => id !== top.id);
+      if (!subs.length) return row(top, top.name, n);
+      const subRows = subs
+        .map(([id, k]) => ({ p: findProject(id), k }))
+        .sort((a, b) => b.k - a.k || bySibling(a.p, b.p))
+        .map(({ p, k }) => row(p, pathOf(p).slice(1).join(" › "), k, "rep-row rep-sub"));
+      const direct = own.get(top.id) ? row(top, `Directas en ${top.name}`, own.get(top.id), "rep-row rep-sub") : "";
+      return `<details><summary>${row(top, top.name, n)}</summary>${subRows.join("")}${direct}</details>`;
+    })
+    .join("");
+  const looseHtml = loose ? row(null, "Sin proyecto", loose) : "";
+
+  return (
+    nav +
+    totalHtml +
+    `<div class="sec"><h3>Por proyecto</h3></div><div class="rep-projects">${projectsHtml}${looseHtml}</div>` +
+    completedHtml
+  );
+}
+
 function renderArchivo() {
   const old = cards
     .filter((c) => c.state === "done" || c.state === "discarded")
@@ -1047,7 +1142,7 @@ function draw() {
     return;
   }
   dirty = false;
-  const canAdd = tab !== "archivo";
+  const canAdd = tab !== "archivo" && tab !== "reporte";
   const input = $("#add-input");
   input.disabled = !canAdd;
   $("#add-btn").disabled = !canAdd;
@@ -1077,6 +1172,7 @@ function draw() {
     semana: renderSemana,
     pila: renderPila,
     proyectos: renderProyectos,
+    reporte: renderReporte,
     referencias: renderReferencias,
     archivo: renderArchivo,
   };
@@ -1523,7 +1619,7 @@ $("#add-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const input = $("#add-input");
   const text = input.value.trim();
-  if (!text || tab === "archivo") return; // CARD-03
+  if (!text || tab === "archivo" || tab === "reporte") return; // CARD-03
   const host = boxProject();
   if (host) {
     // PRJ-26: on a project's page the box writes a task down in that project's Pila.
@@ -1601,6 +1697,7 @@ function setTab(t) {
   editing = null;
   otherDay = null;
   discardAsk = null;
+  reportWeek = null; // REP-02: the tab opens on the current week
   inline = null;
   openProject = null;
   projectForm = null;
@@ -1659,6 +1756,14 @@ document.addEventListener("click", (event) => {
     if (card && navigator.clipboard) navigator.clipboard.writeText(claudePrompt(card)).catch(() => {});
     toast("Abriendo Claude. El pedido también quedó copiado.");
     return;
+  }
+  const week = event.target.closest("[data-week]");
+  if (week && !week.disabled) {
+    // REP-02: ‹ and › move one week; never past the current one.
+    const current = mondayOf(todayISO());
+    const next = addDays(reportWeek ?? current, 7 * Number(week.dataset.week));
+    reportWeek = next >= current ? null : next;
+    return draw();
   }
   const go = event.target.closest("[data-gotab]");
   if (go) return setTab(go.dataset.gotab);
