@@ -60,6 +60,22 @@ const cardFields = {
   time: { type: ["string", "null"], pattern: "^\\d{2}:\\d{2}$", description: "HH:MM. Only with a day." },
   dueDate: { ...date, description: "Due date (YYYY-MM-DD)." },
   projectId: { type: ["string", "null"], format: "uuid", description: "The project it belongs to, or null." },
+  repeat: {
+    type: ["object", "null"],
+    description:
+      "How it repeats, or null. { every: 1-99, unit: day | week | month | year, weekdays (only for week: 1 = Monday " +
+      "… 7 = Sunday), monthDay (only for month: 1-31, the last day in shorter months) }. A repeating card needs a day. " +
+      "Marking it done (or discarding it while keeping the repeat) creates the next one; discarding it with " +
+      "repeat: null ends the repetition.",
+    properties: {
+      every: { type: "integer", minimum: 1, maximum: 99 },
+      unit: { type: "string", enum: ["day", "week", "month", "year"] },
+      weekdays: { type: "array", items: { type: "integer", minimum: 1, maximum: 7 } },
+      monthDay: { type: "integer", minimum: 1, maximum: 31 },
+    },
+    required: ["every", "unit"],
+    additionalProperties: false,
+  },
 };
 const projectFields = {
   name: { type: "string", minLength: 1, maxLength: 80 },
@@ -199,6 +215,16 @@ const toolError = (message: string, current?: unknown): CallToolResult => ({
 // The data layer answers in English for the HTTP API; the model may show tool messages to Joaquin as they are, so
 // tool errors are in Spanish, followed by the API's detail (MCP-14).
 function cardOutcome(result: CardResult, creating: boolean): CallToolResult {
+  if (result.ok && result.next) {
+    // MCP-10: a repeating card marked done names the next one (CARD-43).
+    const { id, day } = result.next;
+    return {
+      content: [
+        { type: "text", text: JSON.stringify(result.value) },
+        { type: "text", text: `Se creó la próxima repetición: tarjeta ${id}, para el ${day}.` },
+      ],
+    };
+  }
   if (result.ok) return json(result.value);
   switch (result.error) {
     case "invalid":

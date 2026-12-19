@@ -393,6 +393,8 @@ describe("scheduled cards enter the week when read", () => {
       time: null,
       dueDate: null,
       position: 0,
+      repeat: null,
+      repeatOf: null,
       createdAt: "2026-12-01T15:00:00.000Z",
       updatedAt: "2026-12-01T15:00:00.000Z",
       version: 3,

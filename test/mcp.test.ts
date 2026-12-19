@@ -229,6 +229,18 @@ describe("cards", () => {
     expect(done.data).toMatchObject({ state: "done", version: 3 });
   });
 
+  it("MCP-09 / MCP-10 cards take a repeat; marking a repeating card done names the next one", async () => {
+    const c = await addCard({ text: "regar", state: "week", day: dayAR(1), repeat: { every: 1, unit: "week", weekdays: [3] } });
+    expect(c).toMatchObject({ repeat: { every: 1, unit: "week", weekdays: [3] }, repeatOf: null });
+    const done = await callTool("libreta_update_card", { id: c.id, version: c.version, state: "done" });
+    expect(done.result.isError).toBeFalsy();
+    expect(done.data).toMatchObject({ id: c.id, state: "done" });
+    const next = await env.DB.prepare("SELECT id, day FROM cards WHERE repeat_of = ?").bind(c.id).first<{ id: string; day: string }>();
+    expect(done.result.content[1].text).toMatch(/próxima/);
+    expect(done.result.content[1].text).toContain(next!.id);
+    expect(done.result.content[1].text).toContain(next!.day);
+  });
+
   it("MCP-10 / MCP-14 a stale version is refused with the current card", async () => {
     const c = await addCard({ text: "original" });
     await callTool("libreta_update_card", { id: c.id, version: 1, text: "desde la app" });

@@ -3,6 +3,7 @@
 // `wrangler d1 execute --file` and what the result must look like. No Node or Cloudflare APIs, so the tests run it
 // in the Workers runtime against a real local D1.
 
+import { uuidV5 } from "../../src/core/uuid";
 import { cardRules, LINKS_MAX, NOTE_MAX, STATES, type Card, type CardState, type Link } from "../../src/cards";
 import { PALETTE, type Color, type Project } from "../../src/projects";
 
@@ -53,18 +54,8 @@ const PATH_SEPARATOR = " › ";
 
 // ---- MIG-01: UUID v5 ------------------------------------------------------------------------------------------
 
-const hex = (bytes: Uint8Array) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
-
-/** UUID version 5 (SHA-1, RFC 9562) of `name` in `namespace`. */
-export async function uuidV5(name: string, namespace: string): Promise<string> {
-  const ns = Uint8Array.from(namespace.replace(/-/g, "").match(/../g)!.map((h) => parseInt(h, 16)));
-  const data = new Uint8Array([...ns, ...new TextEncoder().encode(name)]);
-  const hash = new Uint8Array(await crypto.subtle.digest("SHA-1", data)).slice(0, 16);
-  hash[6] = (hash[6]! & 0x0f) | 0x50;
-  hash[8] = (hash[8]! & 0x3f) | 0x80;
-  const h = hex(hash);
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
-}
+// uuidV5 lives in src/core/uuid.ts (the server derives repetition ids with it too, CARD-43).
+export { uuidV5 };
 
 // ---- Helpers --------------------------------------------------------------------------------------------------
 
@@ -133,6 +124,8 @@ function toCard(item: ArtifactItem, id: string, now: string): Card {
     day: inWeek && !empty(item.diaFecha) ? cardRules.date(item.diaFecha, "diaFecha") : null,
     time: inWeek && !empty(item.hora) ? cardRules.time(item.hora) : null,
     dueDate: empty(item.vence) ? null : cardRules.date(item.vence, "vence"),
+    repeat: null,
+    repeatOf: null,
     position: empty(item.orden) ? null : cardRules.position(item.orden),
     createdAt,
     updatedAt,
