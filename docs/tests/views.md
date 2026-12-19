@@ -6,7 +6,7 @@ cards (`mockCards` in `e2e/helpers.ts`), so what each tab shows does not depend 
 
 | Requirement | Test | What it proves |
 | --- | --- | --- |
-| VIEW-01: layout and tabs | `VIEW-01 title, date, writing box, search and the tabs in order` | Today's date in Argentina time; tabs in the agreed order |
+| VIEW-01: layout and tabs | `VIEW-01 title, date, writing box, search and the tabs in order` | Today's date in Argentina time; tabs in the agreed order, Reporte between Proyectos and Referencias |
 | VIEW-02: counts on tabs | `VIEW-02 Inbox, Hoy, Esta semana and Pila show how many cards they hold`, `VIEW-02 no number when a tab is empty` | Overdue cards count in Hoy; Referencias shows no number. Proyectos: see PRJ-35 in `docs/tests/projects.md` |
 | VIEW-03: last tab remembered | `VIEW-03 reopens on the tab that was open last time` | Reopening lands where you were |
 | VIEW-04: empty tabs explain themselves | `VIEW-04 an empty tab explains what goes there` | No blank screen |
@@ -15,6 +15,7 @@ cards (`mockCards` in `e2e/helpers.ts`), so what each tab shows does not depend 
 | VIEW-07: Hoy | `VIEW-07 Hoy: overdue first, then today's cards with a time first, by time` | Overdue → timed → the rest |
 | VIEW-08: Esta semana | `VIEW-08 Esta semana: one section per coming day, then 'Cuando pueda', and a link to Hoy` | Today's cards live in Hoy, reachable from the link |
 | VIEW-09: Pila | `VIEW-09 Pila: scheduled cards first, nearest day first; then due-dated, nearest first; then the rest` | Programadas, Con fecha límite and Sin fecha in that order; a scheduled card with a due date is listed once, under Programadas |
+| VIEW-18: Reporte | See `docs/tests/report.md` (REP-*) | The weekly report has its own spec and tests |
 | VIEW-10: Proyectos | See PRJ-10 to PRJ-12 in `docs/tests/projects.md` | The tab, the project page and archiving |
 | VIEW-11: Referencias | `VIEW-11 Referencias: every reference, newest first` | Only references, newest first |
 | VIEW-12: Archivo | `VIEW-12 Archivo: the last 40 done or discarded, most recent first` | Capped at 40, most recent first |

@@ -98,12 +98,12 @@ test.describe("weekly report", () => {
     ]);
     await report(page);
     const rows = projectRows(page);
-    await expect(rows.locator(".rep-name")).toHaveText(["Casa", "Trabajo", "Moto", "Viejo", "Sin proyecto"]);
+    await expect(rows.locator(".rep-name")).toHaveText(["Casa", "Trabajo", "Viejo", "Moto", "Sin proyecto"]);
     await expect(rows.locator(".rep-n")).toHaveText(["3", "3", "1", "1", "2"]);
-    await expect(rows.nth(2).locator(".wrench")).toHaveCount(1);
+    await expect(rows.nth(3).locator(".wrench")).toHaveCount(1);
     const width = (k: number) => rows.nth(k).locator(".rep-bar i").evaluate((el) => (el as HTMLElement).style.width);
     expect(await width(0)).toBe("100%");
-    expect(await width(2)).toBe("33%");
+    expect(await width(3)).toBe("33%"); // maintenance goes after on a tie (PRJ-28)
     // Casa has sub-projects with tasks: it opens to show them with their own numbers.
     await page.locator(".rep-projects details summary", { hasText: "Casa" }).click();
     const sub = page.locator(".rep-projects details .rep-sub");

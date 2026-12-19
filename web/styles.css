@@ -339,3 +339,29 @@ body.sheet-open { overflow: hidden; }
   nav.tabs { gap: 0; }
   nav.tabs button { padding: 9px 8px; font-size: 13.5px; }
 }
+
+/* Weekly report (REP-*) */
+.rep-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 14px 4px 40px; }
+.rep-nav h3 { margin: 0; font-size: 18px; text-align: center; flex: 1; }
+.rep-nav button { font-size: 20px; line-height: 1; padding: 4px 12px; }
+.rep-head { display: flex; flex-direction: column; align-items: center; padding: 10px 14px 6px 40px; }
+.rep-total { font-family: var(--f-mono); font-size: 56px; font-weight: 700; line-height: 1; color: var(--accent); }
+.rep-label { font-size: 14px; color: var(--muted); margin-top: 2px; }
+.rep-delta { font-family: var(--f-mono); font-size: 13px; color: var(--ink); margin-top: 6px; }
+.rep-projects, .rep-completed { padding: 0 14px 8px 40px; }
+.rep-row { display: grid; grid-template-columns: auto auto 1fr auto; align-items: center; column-gap: 6px; row-gap: 3px; padding: 7px 0; }
+.rep-row .wrench { width: 14px; height: 14px; color: var(--muted); }
+.rep-row .dot:first-child + .rep-name { grid-column: 2 / 4; }
+.rep-name { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rep-n { font-family: var(--f-mono); font-weight: 700; grid-column: 4; }
+.rep-bar { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.rep-bar i { display: block; height: 100%; background: var(--pc); border-radius: 3px; }
+.rep-sub { padding-left: 18px; }
+.rep-sub .rep-name { font-weight: 400; }
+.rep-projects details summary { list-style: none; cursor: pointer; }
+.rep-projects details summary::-webkit-details-marker { display: none; }
+.rep-projects details summary .rep-name::after { content: " ▸"; color: var(--muted); font-weight: 400; }
+.rep-projects details[open] summary .rep-name::after { content: " ▾"; }
+.rep-completed .rep-row { grid-template-columns: auto 1fr auto; }
+.rep-completed .rep-row .rep-name { grid-column: 2; }
+.rep-completed .rep-row .star { grid-column: 3; }
