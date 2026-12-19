@@ -55,6 +55,7 @@ let badge = null; // the projects counter's list is open: "hover" or "click" (PR
 let pilaFilter = null; // PRJ-34: the Pila shows only this project's subtree ("" = cards without a project); kept until the app closes
 let query = "";
 let editing = null; // id of the card open in the full editor
+let otherDay = null; // id of the card whose day selector shows the calendar ("Otra fecha…", CARD-33)
 let inline = null; // { id, field } being edited in place
 let picking = null; // id of the card whose project is being chosen in the sheet (PRJ-27)
 let drag = null;
@@ -90,6 +91,13 @@ function rolling() {
     return { iso, label: name + (k === 0 ? " · hoy" : k === 1 ? " · mañana" : "") };
   });
 }
+
+/** "15 ene": a date in the scheduled chip and the toasts (CARD-33). */
+const dayMonthFormat = new Intl.DateTimeFormat("es-AR", { timeZone: "UTC", day: "numeric", month: "short" });
+const dayMonth = (iso) => dayMonthFormat.format(new Date(toUTC(iso))).replace(/\./g, "");
+
+/** CARD-26: a day within the next 7 days (or passed) is this week's; a later one is scheduled in the Pila. */
+const isFar = (iso) => iso > addDays(todayISO(), 6);
 
 function dayLabel(iso) {
   const r = rolling().find((x) => x.iso === iso);
@@ -200,6 +208,7 @@ const byPosition = (fallback) => (a, b) =>
   (hasPos(a) ? 0 : 1) - (hasPos(b) ? 0 : 1) || (hasPos(a) && hasPos(b) ? a.position - b.position : 0) || fallback(a, b);
 const oldest = (a, b) => String(a.stateSince).localeCompare(String(b.stateSince)) || String(a.createdAt).localeCompare(String(b.createdAt));
 const newest = (a, b) => oldest(b, a);
+const byDay = (a, b) => String(a.day).localeCompare(String(b.day)) || oldest(a, b);
 const byDue = (a, b) => String(a.dueDate).localeCompare(String(b.dueDate)) || oldest(a, b);
 const byTime = (a, b) => String(a.time).localeCompare(String(b.time)) || oldest(a, b);
 
@@ -363,13 +372,22 @@ function fitChips() {
   }
 }
 
+/** CARD-11 / CARD-33: the next 7 days, the card's own later date if it is scheduled, and "Otra fecha…", which
+ * swaps the selector for a calendar. */
 function daySelect(card, placeholder) {
+  const off = isOffline() ? " disabled" : "";
+  if (otherDay === card.id) {
+    return `<input type="date" class="other-day" data-act="otherday" data-id="${esc(card.id)}" min="${todayISO()}" aria-label="Otra fecha"${off}>`;
+  }
   const none = card.state === "week" ? "Sin día" : placeholder;
-  return `<select data-act="day" data-id="${esc(card.id)}" aria-label="Día"${isOffline() ? " disabled" : ""}>
+  const scheduled = card.day && isFar(card.day);
+  return `<select data-act="day" data-id="${esc(card.id)}" aria-label="Día"${off}>
     <option value="">${esc(none)}</option>
     ${rolling()
       .map((r) => `<option value="${r.iso}" ${card.day === r.iso ? "selected" : ""}>${esc(r.label)}</option>`)
       .join("")}
+    ${scheduled ? `<option value="${esc(card.day)}" selected>para el ${esc(dayMonth(card.day))}</option>` : ""}
+    <option value="other">Otra fecha…</option>
   </select>`;
 }
 
@@ -424,9 +442,7 @@ function editorHtml(card) {
     <label>Dónde va<select name="state">${states
       .map((s) => `<option value="${s}" ${card.state === s ? "selected" : ""}>${esc(STATE_LABEL[s])}</option>`)
       .join("")}</select></label>
-    <label>Día<select name="day"><option value="">Sin día</option>${rolling()
-      .map((r) => `<option value="${r.iso}" ${card.day === r.iso ? "selected" : ""}>${esc(r.label)}</option>`)
-      .join("")}${card.day && !rolling().some((r) => r.iso === card.day) ? `<option value="${esc(card.day)}" selected>${esc(dayLabel(card.day))}</option>` : ""}</select></label>
+    <label>Día<input type="date" name="day" value="${esc(card.day ?? "")}"></label>
     <label>Hora<input type="time" name="time" value="${esc(card.time ?? "")}"></label>
     <label>Fecha límite<input type="date" name="dueDate" value="${esc(card.dueDate ?? "")}"></label>
     <label class="full">Proyecto<select name="projectId" aria-label="Proyecto">${projectOptions(card.projectId)}</select></label>
@@ -470,7 +486,13 @@ function cardHtml(card, { group = null, todayList = false } = {}) {
       : card.note
         ? `<div class="note" data-act="inline" data-field="note" data-id="${id}" title="Tocá para editar">${esc(card.note)}</div>`
         : `<div class="note note-add" data-act="inline" data-field="note" data-id="${id}">+ agregar nota</div>`;
-  const timeChip = card.time && !todayList ? `<span class="chip time" data-chip="time">${esc(card.time)}</span>` : "";
+  // CARD-33 / CARD-22: a scheduled card says when, with its time; a this-week card shows its time outside Hoy.
+  const timeChip =
+    s === "backlog" && card.day
+      ? `<span class="chip time" data-chip="scheduled">para el ${esc(dayMonth(card.day))}${card.time ? ` · ${esc(card.time)}` : ""}</span>`
+      : card.time && !todayList
+        ? `<span class="chip time" data-chip="time">${esc(card.time)}</span>`
+        : "";
   const meta = [stageChip(card), timeChip, dueChip(card)].join("");
 
   let actions = "";
@@ -595,7 +617,9 @@ function renderPila() {
   const ids = filterProject ? subtree(filterProject.id) : null;
   const keep = (c) => pilaFilter === null || (pilaFilter === "" ? !c.projectId : ids.has(c.projectId));
   const pila = all.filter(keep);
-  const undated = [...waiting.filter(keep), ...pila.filter((c) => !c.dueDate).sort(byPosition(oldest))];
+  const scheduled = pila.filter((c) => c.day);
+  const rest = pila.filter((c) => !c.day);
+  const undated = [...waiting.filter(keep), ...rest.filter((c) => !c.dueDate).sort(byPosition(oldest))];
   let html = badgeHtml(all, { filter: true });
   if (pilaFilter !== null) {
     const shown = pila.length + waiting.filter(keep).length;
@@ -606,7 +630,8 @@ function renderPila() {
   }
   return (
     html +
-    section("Con fecha límite", pila.filter((c) => c.dueDate).sort(byPosition(byDue)), "pila:fecha") +
+    section("Programadas", scheduled.sort(byPosition(byDay)), "pila:prog") +
+    section("Con fecha límite", rest.filter((c) => c.dueDate).sort(byPosition(byDue)), "pila:fecha") +
     section("Sin fecha", undated, "pila:sin")
   );
 }
@@ -1019,7 +1044,7 @@ const MOVE_TOAST = { week: "Movido a Esta semana", backlog: "Movido a la Pila", 
 /** What "Deshacer" needs to put a card back exactly as it was (CARD-08, CARD-05). */
 function snapshot(card) {
   const before = { state: card.state, stateSince: card.stateSince, position: card.position ?? null };
-  if (card.state === "week") Object.assign(before, { day: card.day ?? null, time: card.time ?? null });
+  if (card.day) Object.assign(before, { day: card.day, time: card.time ?? null });
   return before;
 }
 
@@ -1037,7 +1062,7 @@ function moveTo(card, state) {
     });
   }
   const patch = { state };
-  if (state === "week" && card.state !== "week") patch.day = null;
+  if (card.day) patch.day = null; // CARD-36: a card that changes place loses its day, so it is not scheduled
   write(card.id, patch);
   toast(MOVE_TOAST[state] ?? "Movido"); // CARD-10
 }
@@ -1060,15 +1085,42 @@ function markDone(card) {
   }, true);
 }
 
-/** CARD-11: choosing a day; on an Inbox or Pila card it also moves it to this week. */
+/** CARD-33: the warning when the planned day falls after the due date (saved anyway). */
+const lateWarning = (day, dueDate) =>
+  day && dueDate && day > dueDate ? `Queda después de la fecha límite (vence ${dayMonth(dueDate)})` : "";
+
+/** CARD-11 / CARD-33: choosing a day. One of the next 7 moves an Inbox or Pila card to this week; a later one
+ * schedules the card in the Pila. */
 function chooseDay(card, day) {
-  if (card.state === "week") {
-    write(card.id, { day: day || null });
-  } else {
-    if (!day) return;
-    write(card.id, { state: "week", day });
+  otherDay = null;
+  if (day === "other") {
+    otherDay = card.id;
+    render();
+    const input = document.querySelector(`[data-act="otherday"][data-id="${CSS.escape(card.id)}"]`);
+    input?.focus();
+    try {
+      input?.showPicker?.();
+    } catch {
+      /* not every browser opens it without a click */
+    }
+    return;
   }
-  toast(!day ? "Sin día" : day === todayISO() ? "Anotado para hoy · está en la pestaña Hoy" : `Anotado para el ${dayLabel(day).toLowerCase()}`);
+  if (!day) {
+    if (card.state === "week") write(card.id, { day: null });
+    else render();
+    if (card.state === "week") toast("Sin día");
+    return;
+  }
+  if (isFar(day)) {
+    write(card.id, { state: "backlog", day });
+    toast(lateWarning(day, card.dueDate) || `Programada para el ${dayMonth(day)} · está en la Pila`);
+    return;
+  }
+  write(card.id, card.state === "week" ? { day } : { state: "week", day });
+  toast(
+    lateWarning(day, card.dueDate) ||
+      (day === todayISO() ? "Anotado para hoy · está en la pestaña Hoy" : `Anotado para el ${dayLabel(day).toLowerCase()}`),
+  );
 }
 
 /** CARD-21: saves the visible order of a section, only on the cards whose place changed. */
@@ -1392,6 +1444,7 @@ async function loadProjects() {
 function setTab(t) {
   tab = TABS.includes(t) ? t : "inbox";
   editing = null;
+  otherDay = null;
   inline = null;
   openProject = null;
   projectForm = null;
@@ -1533,6 +1586,9 @@ document.addEventListener("change", (event) => {
   if (!card) return;
   if (el.dataset.act === "done" && el.checked) markDone(card);
   else if (el.dataset.act === "day") chooseDay(card, el.value);
+  else if (el.dataset.act === "otherday") {
+    if (el.value) chooseDay(card, el.value);
+  }
   else if (el.dataset.act === "time") {
     write(card.id, { time: el.value || null });
     toast(el.value ? `A las ${el.value}` : "Sin hora");
@@ -1642,9 +1698,10 @@ document.addEventListener("submit", (event) => {
     links,
   };
   if (!next.text) return toast("Escribí qué es.");
-  if (next.state === "week") {
+  // CARD-26: open cards keep a day (any date, CARD-33) and a time only with it; the server places them by the day.
+  if (["inbox", "week", "backlog"].includes(next.state)) {
     next.day = f.day.value || null;
-    next.time = f.time.value || null;
+    next.time = next.day ? f.time.value || null : null;
   }
   const patch = {};
   for (const [k, v] of Object.entries(next)) {
@@ -1654,7 +1711,7 @@ document.addEventListener("submit", (event) => {
   editing = null;
   if (Object.keys(patch).length) {
     write(card.id, patch);
-    toast("Guardado");
+    toast(lateWarning(next.day, next.dueDate) ? `Guardado · ${lateWarning(next.day, next.dueDate)}` : "Guardado");
   } else {
     draw();
   }

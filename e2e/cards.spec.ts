@@ -220,7 +220,7 @@ test.describe("scheduled dates", () => {
   });
 
   test("CARD-33 from this week, 'Otra fecha…' moves the card to the Pila, scheduled", async ({ page, request }) => {
-    const c = await apiCreate(request, { text: unique("posponer"), state: "week", day: todayAR() });
+    const c = await apiCreate(request, { text: unique("posponer"), state: "week", day: addDays(todayAR(), 1) });
     const day = addDays(todayAR(), 9);
     await open(page);
     await goTab(page, "Esta semana");
@@ -381,7 +381,7 @@ test.describe("editing", () => {
   });
 
   test("CARD-16 / CARD-33 the editor's 'Día' takes any date: a later one schedules the card in the Pila", async ({ page, request }) => {
-    const c = await apiCreate(request, { text: unique("editor lejos"), state: "week", day: todayAR() });
+    const c = await apiCreate(request, { text: unique("editor lejos"), state: "week", day: addDays(todayAR(), 1) });
     await open(page);
     await goTab(page, "Esta semana");
     await card(page, c.text).getByRole("button", { name: "Editar" }).click();
