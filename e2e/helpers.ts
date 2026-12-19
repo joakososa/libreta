@@ -16,10 +16,13 @@ export type Card = {
   time: string | null;
   dueDate: string | null;
   position: number | null;
+  repeat: Repeat | null;
+  repeatOf: string | null;
   createdAt: string;
   updatedAt: string;
   version: number;
 };
+export type Repeat = { every: number; unit: "day" | "week" | "month" | "year"; weekdays?: number[]; monthDay?: number };
 
 export const unique = (label: string) => `${label} ${Math.random().toString(36).slice(2, 8)}`;
 
@@ -75,6 +78,12 @@ export async function apiGet(request: APIRequestContext, id: string): Promise<Ca
   return all.find((c) => c.id === id)!;
 }
 
+/** The repetitions the server created from a card (CARD-43). */
+export async function apiNextOf(request: APIRequestContext, id: string): Promise<Card[]> {
+  const all = (await (await request.get("/api/cards")).json()) as Card[];
+  return all.filter((c) => c.repeatOf === id);
+}
+
 let seq = 0;
 /** A card object for mocked lists (views tests). */
 export function fake(text: string, fields: Partial<Card> = {}): Card {
@@ -92,6 +101,8 @@ export function fake(text: string, fields: Partial<Card> = {}): Card {
     time: null,
     dueDate: null,
     position: null,
+    repeat: null,
+    repeatOf: null,
     createdAt: at,
     updatedAt: at,
     version: 1,
