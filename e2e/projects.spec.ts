@@ -406,7 +406,12 @@ test.describe("Proyectos tab and project page", () => {
     expect(await subs.locator(".pname").allTextContents()).toEqual(["Pintura", "Muebles", "Jardín"]);
     await subs.locator(".pitem", { hasText: "Pintura" }).getByRole("button", { name: "Bajar" }).click();
     expect(await subs.locator(".pname").allTextContents()).toEqual(["Muebles", "Pintura", "Jardín"]);
-    await expect.poll(() => sent.length).toBe(2);
+    // Every sibling whose place changed is saved, the one with no place included.
+    await expect.poll(() => sent.map((x) => [projects.find((p) => p.id === x.id)!.name, x.body.position])).toEqual([
+      ["Muebles", 0],
+      ["Pintura", 1],
+      ["Jardín", 2],
+    ]);
   });
 
   test("PRJ-11 the page shows path, description, sub-projects and its own cards, done ones crossed out", async ({ page }) => {
@@ -425,7 +430,7 @@ test.describe("Proyectos tab and project page", () => {
       fake("del subproyecto", { state: "backlog", projectId: sub.id }),
     ]);
     await open(page);
-    await openProject(page, "Cocina");
+    await openProject(page, "Casa", "Cocina");
     await expect(page.locator(".ppath")).toHaveText("Proyectos › Casa › Cocina");
     await expect(page.locator(".pdesc")).toHaveText("Todo lo de la cocina");
     await expect(projectRow(page, "Heladera")).toBeVisible();

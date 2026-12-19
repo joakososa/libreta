@@ -49,6 +49,8 @@ let tab = "inbox";
 let openProject = null; // id of the project whose page is open in Proyectos (PRJ-11)
 let projectForm = null; // { id } editing a project, or { parentId } creating a sub-project
 let archivedOpen = false; // the "Archivados" list in Proyectos is unfolded (PRJ-12)
+let completedOpen = false; // the "Completados" list in Proyectos is unfolded (PRJ-32)
+let completing = null; // id of the project whose "Completar" is asking about its open cards (PRJ-30)
 let badge = null; // the projects counter's list is open: "hover" or "click" (PRJ-14)
 let pilaFilter = null; // PRJ-34: the Pila shows only this project's subtree ("" = cards without a project); kept until the app closes
 let query = "";
@@ -232,16 +234,26 @@ const pathOf = (p) => lineage(p).map((x) => x.name);
 const topOf = (p) => lineage(p)[0];
 /** PRJ-03: a project without a colour shows its parent's, and so on up. */
 const colorOf = (p) => [...lineage(p)].reverse().find((x) => x.color)?.color ?? null;
-/** Archived, or inside an archived project (PRJ-12). */
-const hiddenProject = (p) => lineage(p).some((x) => x.archivedAt);
+/** Archived or completed, or inside such a project (PRJ-12, PRJ-32): out of the lists, counters and the sheet. */
+const hiddenProject = (p) => lineage(p).some((x) => x.archivedAt || x.completedAt);
+const archivedProject = (p) => lineage(p).some((x) => x.archivedAt);
+/** PRJ-29: a maintenance project (and everything in it) never ends. */
+const isMaint = (p) => (p.kind ?? topOf(p)?.kind) === "maintenance";
+const hasPlace = (p) => typeof p.position === "number";
+/** PRJ-28: priority order among siblings (no place last), maintenance after, then alphabetical. */
+const bySibling = (a, b) =>
+  (isMaint(a) ? 1 : 0) - (isMaint(b) ? 1 : 0) ||
+  (hasPlace(a) ? 0 : 1) - (hasPlace(b) ? 0 : 1) ||
+  (hasPlace(a) && hasPlace(b) ? a.position - b.position : 0) ||
+  byName(a, b);
 /** Active projects right below `id`, plus the ones created offline and not sent yet (CAP-08). */
 const childrenOf = (id) =>
   [
-    ...projects.filter((p) => p.parentId === id && !p.archivedAt),
+    ...projects.filter((p) => p.parentId === id && !p.archivedAt && !p.completedAt),
     ...pendingProjects()
       .filter((p) => (p.parentId ?? null) === id && !findProject(p.id))
       .map((p) => ({ ...p, description: "", color: null, archivedAt: null, pending: true })),
-  ].sort(byName);
+  ].sort(bySibling);
 
 /** The project and everything below it, archived or not. */
 function subtree(id) {
@@ -253,7 +265,7 @@ function subtree(id) {
   return ids;
 }
 
-/** Active projects below `parentId` (or all, from the top) as a tree: parent first, alphabetical at each level. */
+/** Active projects below `parentId` (or all, from the top) as a tree: parent first, in priority order at each level. */
 function tree(parentId = null, depth = 0) {
   return childrenOf(parentId).flatMap((p) => [{ project: p, depth }, ...tree(p.id, depth + 1)]);
 }
@@ -272,24 +284,40 @@ const openCount = (p) => inProject(p).filter((c) => c.state === "week" || c.stat
 const ICON = {
   up: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10l4-4 4 4"/></svg>`,
   down: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>`,
+  wrench: `<svg class="wrench" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.2 2.2a3.4 3.4 0 0 0-4 4.4L2.3 10.5a1.5 1.5 0 0 0 2.1 2.1l3.9-3.9a3.4 3.4 0 0 0 4.4-4L10.6 6.8 9.2 5.4z"/></svg>`,
   grip: `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="6" cy="3.5" r="1.3"/><circle cx="10" cy="3.5" r="1.3"/><circle cx="6" cy="8" r="1.3"/><circle cx="10" cy="8" r="1.3"/><circle cx="6" cy="12.5" r="1.3"/><circle cx="10" cy="12.5" r="1.3"/></svg>`,
 };
 
 const dot = (p) => `<span class="dot" style="background: var(--pc-${colorOf(p) ?? "none"})" aria-hidden="true"></span>`;
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
-/** A row of the projects tree (PRJ-10): colour, name, star, open tasks; tapping it opens the project. */
-function projectRow(p, depth) {
+/** PRJ-29: the wrench before a maintenance project's name (an icon, not an emoji). */
+const wrench = (p) => (isMaint(p) ? ICON.wrench : "");
+const completedDay = (iso) =>
+  new Intl.DateTimeFormat("es-AR", { timeZone: TZ, day: "numeric", month: "short" }).format(new Date(iso)).replace(".", "");
+
+/**
+ * A row of projects (PRJ-10, PRJ-11): place, colour, name, star, open tasks; tapping it opens the project.
+ * With a group, the rail of PRJ-28 reorders it among its siblings.
+ */
+function projectRow(p, depth, { group = null, rank = null } = {}) {
   if (p.pending) {
     // CAP-08: shown at once, but it cannot be opened until the server has it.
     return `<div class="prow pending" data-depth="${depth}" style="--depth: ${depth}">${dot(p)}<span class="pname">${esc(p.name)}</span><span class="chip">Pendiente de envío</span></div>`;
   }
   const open = openCount(p);
-  return `<button type="button" class="prow" data-project="${esc(p.id)}" data-depth="${depth}" style="--depth: ${depth}">
-    ${dot(p)}<span class="pname">${esc(p.name)}</span>
+  const row = `<button type="button" class="prow" data-project="${esc(p.id)}" data-depth="${depth}" style="--depth: ${depth}">
+    ${rank ? `<span class="prank">#${rank}</span>` : ""}${dot(p)}${wrench(p)}<span class="pname">${esc(p.name)}</span>
     <span class="star" title="Tareas hechas">★ ${doneCount(p)}</span>
     <span class="open">${open ? plural(open, "abierta", "abiertas") : ""}</span>
   </button>`;
+  if (!group || isOffline()) return row;
+  const id = esc(p.id);
+  return `<div class="pitem sortable" data-group="${esc(group)}" data-item="${id}">${row}<div class="rail">
+      <button type="button" data-act="up" data-id="${id}" aria-label="Subir">${ICON.up}</button>
+      <button type="button" class="grip" data-grip="${id}" aria-label="Arrastrar para reordenar" title="Arrastrá para reordenar">${ICON.grip}</button>
+      <button type="button" data-act="down" data-id="${id}" aria-label="Bajar">${ICON.down}</button>
+    </div></div>`;
 }
 
 /** PRJ-06: active projects as a tree, plus the card's own project if it is archived. */
@@ -297,12 +325,13 @@ function projectOptions(selectedId) {
   const own = findProject(selectedId);
   const list = tree().map(({ project }) => project).filter((p) => !p.pending);
   const extra = own && hiddenProject(own) ? [own] : [];
+  const note = (p) => (!extra.includes(p) ? "" : archivedProject(p) ? " (archivado)" : " (completado)");
   return (
     `<option value="">Sin proyecto</option>` +
     [...list, ...extra]
       .map(
         (p) =>
-          `<option value="${esc(p.id)}" ${p.id === selectedId ? "selected" : ""}>${esc(pathOf(p).join(" › "))}${extra.includes(p) ? " (archivado)" : ""}</option>`,
+          `<option value="${esc(p.id)}" ${p.id === selectedId ? "selected" : ""}>${esc(pathOf(p).join(" › "))}${note(p)}</option>`,
       )
       .join("")
   );
@@ -320,7 +349,7 @@ function projectChip(card) {
       : "";
   }
   const path = pathOf(p);
-  const chip = `<button type="button" class="chip project" data-chip="project" data-project="${esc(p.id)}" data-path="${esc(JSON.stringify(path))}" title="${esc(path.join(" › "))}" style="--pc: var(--pc-${colorOf(p) ?? "none"})">${esc(path.join(" › "))}</button>`;
+  const chip = `<button type="button" class="chip project" data-chip="project" data-project="${esc(p.id)}" data-path="${esc(JSON.stringify(path))}" title="${esc(path.join(" › "))}" style="--pc: var(--pc-${colorOf(p) ?? "none"})">${wrench(p)}<span class="ctext">${esc(path.join(" › "))}</span></button>`;
   if (!canPick) return chip;
   return `<span class="pchip-row">${chip}<button type="button" class="chip pick-more" data-act="pick" data-id="${esc(card.id)}" aria-label="Cambiar proyecto" title="Cambiar proyecto" style="--pc: var(--pc-${colorOf(p) ?? "none"})"${off}>▾</button></span>`;
 }
@@ -328,7 +357,9 @@ function projectChip(card) {
 function fitChips() {
   for (const chip of document.querySelectorAll('#view [data-chip="project"]')) {
     const path = JSON.parse(chip.dataset.path);
-    if (path.length > 2 && chip.scrollWidth > chip.clientWidth) chip.textContent = `${path[0]} › … › ${path[path.length - 1]}`;
+    if (path.length > 2 && chip.scrollWidth > chip.clientWidth) {
+      chip.querySelector(".ctext").textContent = `${path[0]} › … › ${path[path.length - 1]}`;
+    }
   }
 }
 
@@ -582,13 +613,58 @@ function renderPila() {
 
 // ---------- projects: tab, page, counter (PRJ-*) ----------
 
+/** PRJ-10: En curso, Prioridad, Mantenimiento, then Completados and Archivados, folded. */
 function renderProyectos() {
   const p = findProject(openProject);
   if (p) return renderProjectPage(p);
-  const rows = tree();
-  let html = rows.length
-    ? `<div class="ptree">${rows.map(({ project, depth }) => projectRow(project, depth)).join("")}</div>`
-    : empty("Sin proyectos.", " Escribí arriba el nombre de uno para crearlo.");
+  const tops = tree()
+    .filter(({ depth }) => depth === 0)
+    .map(({ project }) => project);
+  const prio = tops.filter((x) => !isMaint(x));
+  const maint = tops.filter(isMaint);
+  const rank = new Map(prio.filter((x) => !x.pending).map((x, k) => [x.id, k + 1]));
+  const sec = (title) => `<div class="sec"><h3>${esc(title)}</h3></div>`;
+  let html = "";
+
+  // PRJ-31: the tiles follow this week's cards, in priority order with maintenance after.
+  const live = tops.filter((x) => !x.pending && enCurso(x));
+  if (live.length) {
+    html += sec("En curso esta semana") + `<div class="ptiles">${live
+      .map((x) => {
+        const week = inProject(x).filter((c) => c.state === "week").length;
+        const mark = isMaint(x) ? ICON.wrench : `<span class="prank">#${rank.get(x.id)}</span>`;
+        return `<button type="button" class="ptile" data-project="${esc(x.id)}" style="--pc: var(--pc-${colorOf(x) ?? "none"})">
+          <span class="ptile-top">${mark}<span class="star" title="Tareas hechas">★ ${doneCount(x)}</span></span>
+          <span class="pname">${esc(x.name)}</span><span class="pweek">${week} esta semana</span></button>`;
+      })
+      .join("")}</div>`;
+  }
+  if (prio.length) {
+    html += sec("Prioridad") + `<div class="prio ptree">${prio.map((x) => projectRow(x, 0, { group: "prj:top", rank: rank.get(x.id) })).join("")}</div>`;
+  }
+  if (maint.length) {
+    html += sec("Mantenimiento") + `<div class="mchips">${[...maint]
+      .sort(byName)
+      .map(
+        (x) =>
+          `<button type="button" class="mchip${enCurso(x) ? " en-curso" : ""}" data-project="${esc(x.id)}" style="--pc: var(--pc-${colorOf(x) ?? "none"})">${ICON.wrench}<span class="pname">${esc(x.name)}</span></button>`,
+      )
+      .join("")}</div>`;
+  }
+  if (!tops.length) html += empty("Sin proyectos.", " Escribí arriba el nombre de uno para crearlo.");
+
+  // PRJ-32: the top of each completed branch, most recent first.
+  const done = projects
+    .filter((x) => x.completedAt && !archivedProject(x) && !findProject(x.parentId)?.completedAt)
+    .sort((a, b) => String(b.completedAt).localeCompare(String(a.completedAt)));
+  if (done.length) {
+    html += `<details class="completed"${completedOpen ? " open" : ""}><summary>Completados (${done.length})</summary>${done
+      .map(
+        (x) =>
+          `<div class="crow">${dot(x)}<span class="pname">${esc(pathOf(x).join(" › "))}</span><span class="cdate">completado el ${completedDay(x.completedAt)}</span><span class="star">★ ${doneCount(x)}</span><button type="button" data-pact="reopen" data-pid="${esc(x.id)}">Reabrir</button></div>`,
+      )
+      .join("")}</details>`;
+  }
   const archived = projects.filter((x) => x.archivedAt && !findProject(x.parentId)?.archivedAt).sort(byName);
   if (archived.length) {
     html += `<details class="archived"${archivedOpen ? " open" : ""}><summary>Archivados (${archived.length})</summary>${archived
@@ -624,6 +700,7 @@ function projectFormHtml(p) {
     <label class="full">Nombre<input name="name" value="${esc(p.name)}" maxlength="80" required></label>
     <label class="full">Descripción<textarea name="description" maxlength="2000">${esc(p.description)}</textarea></label>
     ${colors}
+    ${top ? `<label>Tipo<select name="kind" aria-label="Tipo"><option value="project">Proyecto</option><option value="maintenance" ${isMaint(p) ? "selected" : ""}>Mantenimiento</option></select></label>` : ""}
     <label>Dentro de<select name="parentId" aria-label="Dentro de"><option value="">Ninguno (arriba de todo)</option>${parents}</select></label>
     <div class="actions full"><button class="primary" type="submit">Guardar</button><button type="button" class="ghost" data-pact="close">Cancelar</button></div>
   </form>`;
@@ -638,7 +715,7 @@ function renderProjectPage(p) {
     .join(" › ");
   let html = `<div class="ppage">
     <nav class="ppath" aria-label="Ruta del proyecto">${crumbs}</nav>
-    <div class="phead">${dot(p)}<h2 class="ptitle">${esc(p.name)}</h2><span class="star" title="Tareas hechas">★ ${doneCount(p)}</span></div>
+    <div class="phead">${dot(p)}${wrench(p)}<h2 class="ptitle">${esc(p.name)}</h2><span class="star" title="Tareas hechas">★ ${doneCount(p)}</span></div>
     ${p.description ? `<p class="pdesc">${esc(p.description)}</p>` : ""}`;
   if (projectForm?.id === p.id) {
     html += projectFormHtml(p);
@@ -647,16 +724,36 @@ function renderProjectPage(p) {
       <input name="name" aria-label="Nombre del subproyecto" placeholder="Nombre del subproyecto" maxlength="80" required>
       <button class="primary" type="submit">Crear</button><button type="button" class="ghost" data-pact="close">Cancelar</button>
     </form>`;
-  } else if (!p.archivedAt) {
+  } else if (!hiddenProject(p)) {
     html += `<div class="actions">
       <button type="button" data-pact="edit" data-pid="${esc(p.id)}">Editar</button>
       <button type="button" data-pact="newsub" data-pid="${esc(p.id)}">Nuevo subproyecto</button>
+      ${isMaint(p) ? "" : `<button type="button" data-pact="complete" data-pid="${esc(p.id)}">Completar</button>`}
       <button type="button" class="ghost" data-pact="archive" data-pid="${esc(p.id)}">Archivar</button>
     </div>`;
+    if (completing === p.id) {
+      // PRJ-30: open cards are asked about before completing.
+      const n = openCards(p).length;
+      const title = n === 1 ? "Queda 1 tarea abierta" : `Quedan ${n} tareas abiertas`;
+      html += `<div class="pconfirm" role="dialog" aria-label="${title}">
+        <strong>${title}</strong>
+        <p>Podés descartarlas o completar igual: quedan donde están, con su proyecto.</p>
+        <div class="actions">
+          <button type="button" class="primary" data-pact="complete-discard" data-pid="${esc(p.id)}">Descartarlas y completar</button>
+          <button type="button" data-pact="complete-keep" data-pid="${esc(p.id)}">Completar igual</button>
+          <button type="button" class="ghost" data-pact="complete-cancel" data-pid="${esc(p.id)}">Cancelar</button>
+        </div>
+      </div>`;
+    }
+  } else if (p.completedAt && !archivedProject(p)) {
+    html += `<p class="hint top">Completado el ${completedDay(p.completedAt)}. <button type="button" class="linkish" data-pact="reopen" data-pid="${esc(p.id)}">Reabrir</button></p>`;
   }
   const subs = tree(p.id);
   if (subs.length) {
-    html += `<div class="psubs"><h4>Subproyectos</h4><div class="ptree">${subs.map(({ project, depth }) => projectRow(project, depth)).join("")}</div></div>`;
+    // PRJ-11, PRJ-28: sub-projects in their priority order, reordered among their siblings.
+    html += `<div class="psubs"><h4>Subproyectos</h4><div class="ptree">${subs
+      .map(({ project, depth }) => projectRow(project, depth, { group: `prj:${project.parentId}` }))
+      .join("")}</div></div>`;
   }
   html += `</div>`;
   const own = cards.filter((c) => c.projectId === p.id);
@@ -687,8 +784,8 @@ function badgeHtml(list, { filter = false } = {}) {
   };
   const tops = [...new Set(counted.map((c) => topOf(findProject(c.projectId))))]
     .map((p) => ({ p, n: countIn(p) }))
-    .sort((a, b) => b.n - a.n || byName(a.p, b.p));
-  const inner = (p, n) => `${dot(p)}<span class="pname">${esc(p.name)}</span><span class="pcount">${n}</span>`;
+    .sort((a, b) => bySibling(a.p, b.p)); // PRJ-14: priority order, maintenance after
+  const inner = (p, n) => `${dot(p)}${wrench(p)}<span class="pname">${esc(p.name)}</span><span class="pcount">${n}</span>`;
   // PRJ-34: in the Pila each line is a button that filters; the arrow of a line with sub-projects still unfolds them.
   const pick = (p, n, depth) =>
     `<button type="button" class="pop-row pop-pick" data-pfilter="${esc(p.id)}" aria-label="Filtrar: ${esc(p.name)}" data-depth="${depth}" style="--depth: ${depth}">${inner(p, n)}</button>`;
@@ -767,8 +864,11 @@ function renderProjectSearch() {
           .map((p) => `<button type="button" class="presult" data-project="${esc(p.id)}">${dot(p)}<span>${esc(pathOf(p).join(" › "))}</span></button>`)
           .join("")}</div>`
       : "";
-  // "Completados" joins these groups when projects can be completed (PRJ-30, PR 18).
-  return group("Activos", found.filter((p) => !hiddenProject(p))) + group("Archivados", found.filter(hiddenProject));
+  return (
+    group("Activos", found.filter((p) => !hiddenProject(p))) +
+    group("Completados", found.filter((p) => hiddenProject(p) && !archivedProject(p))) +
+    group("Archivados", found.filter(archivedProject))
+  );
 }
 
 function renderSoon() {
@@ -843,12 +943,12 @@ function draw() {
   fitChips();
 }
 
-const groupEls = (g) => [...document.querySelectorAll("#view .item[data-group]")].filter((el) => el.dataset.group === g);
+const groupEls = (g) => [...document.querySelectorAll("#view [data-group]")].filter((el) => el.dataset.group === g);
 
 /** ▲ off on the first card, ▼ off on the last; no rail on a section with one card (CARD-21). */
 function markEnds() {
   const seen = new Set();
-  for (const el of document.querySelectorAll("#view .item[data-group]")) {
+  for (const el of document.querySelectorAll("#view [data-group]")) {
     const g = el.dataset.group;
     if (seen.has(g)) continue;
     seen.add(g);
@@ -972,7 +1072,8 @@ function chooseDay(card, day) {
 }
 
 /** CARD-21: saves the visible order of a section, only on the cards whose place changed. */
-function saveOrder(ids) {
+function saveOrder(ids, group = "") {
+  if (group.startsWith("prj:")) return saveProjectOrder(ids);
   ids.forEach((id, k) => {
     const c = find(id);
     if (c && c.position !== k) write(id, { position: k });
@@ -980,6 +1081,66 @@ function saveOrder(ids) {
 }
 
 // ---------- writing projects (PRJ-*): the server answers before the screen changes; creating also works offline ----------
+
+/** PRJ-28: the new order shows at once; only the projects whose place changed are sent, one after the other. */
+async function saveProjectOrder(ids) {
+  const moved = ids.map((id, k) => [findProject(id), k]).filter(([p, k]) => p && p.position !== k);
+  for (const [p, k] of moved) putProject({ ...p, position: k });
+  draw();
+  for (const [p, k] of moved) await changeProject({ ...p, position: k }, { position: k });
+  draw();
+}
+
+const isOpenCard = (c) => c.state === "inbox" || c.state === "week" || c.state === "backlog";
+const openCards = (p) => inProject(p).filter(isOpenCard);
+
+/** PRJ-30: completes the branch (discarding its open cards if asked), celebrates, and offers "Deshacer". */
+async function completeProject(project, discard) {
+  completing = null;
+  const putBack = discard ? openCards(project).map((c) => ({ id: c.id, before: snapshot(c) })) : [];
+  const result = await changeProject(project, discard ? { completed: true, discardOpenCards: true } : { completed: true });
+  if (result !== "ok") return draw();
+  if (discard) await load();
+  openProject = null;
+  draw();
+  const done = findProject(project.id) ?? project;
+  celebrate(done, async () => {
+    const now = findProject(project.id);
+    if (now && (await changeProject(now, { completed: false })) === "ok") {
+      for (const { id, before } of putBack) write(id, before);
+      toast("Vuelve a donde estaba");
+    }
+    draw();
+  });
+}
+
+/** PRJ-30: confetti (unless the device asks for reduced motion), the name and its stars, and "Deshacer" for 6 s. */
+function celebrate(project, undo) {
+  document.querySelector(".celebrate")?.remove();
+  const stars = doneCount(project);
+  const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const colours = ["red", "amber", "green", "cyan", "blue", "purple", "pink"];
+  const pieces = calm
+    ? ""
+    : `<div class="confetti" aria-hidden="true">${Array.from({ length: 36 }, (_, k) => {
+        const style = `--x: ${Math.round(Math.random() * 100)}vw; --d: ${(0.9 + Math.random() * 1.2).toFixed(2)}s; --r: ${Math.round(Math.random() * 720 - 360)}deg; background: var(--pc-${colours[k % colours.length]})`;
+        return `<i style="${style}"></i>`;
+      }).join("")}</div>`;
+  const el = document.createElement("div");
+  el.className = "celebrate";
+  el.innerHTML = `${pieces}<div class="celebrate-card" role="status">
+      <strong>¡Proyecto completado!</strong>
+      <span class="cname">${esc(project.name)}</span>
+      <span class="star">★ ${stars} ${stars === 1 ? "tarea hecha" : "tareas hechas"}</span>
+      <button type="button">Deshacer</button>
+    </div>`;
+  el.querySelector("button").addEventListener("click", () => {
+    el.remove();
+    undo();
+  });
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 6000);
+}
 
 const NAME_TAKEN = "Ya hay un proyecto con ese nombre ahí."; // PRJ-05
 
@@ -1029,7 +1190,8 @@ async function changeProject(project, patch) {
   try {
     const { status, data } = await api("PATCH", `/api/projects/${project.id}`, { ...patch, version: project.version });
     if (status === 200) {
-      if ("archived" in patch) await loadProjects();
+      // These change other projects of the branch too (PRJ-22, PRJ-36 to PRJ-38).
+      if (["archived", "completed", "kind", "parentId"].some((k) => k in patch)) await loadProjects();
       else putProject(data);
       return "ok";
     }
@@ -1234,6 +1396,8 @@ function setTab(t) {
   openProject = null;
   projectForm = null;
   archivedOpen = false;
+  completedOpen = false;
+  completing = null;
   badge = null;
   if (query) clearSearch(false);
   writeLocal(TAB_KEY, tab); // VIEW-03
@@ -1298,19 +1462,21 @@ document.addEventListener("click", (event) => {
   const card = find(el.dataset.id);
   if (isOffline() && ["up", "down", "to", "inline", "edit", "addlink", "pick"].includes(act)) return; // CAP-07
 
-  if ((act === "up" || act === "down") && card) {
-    const item = el.closest(".item[data-group]");
+  if ((act === "up" || act === "down") && (card || findProject(el.dataset.id))) {
+    // CARD-21 for cards, PRJ-28 for projects.
+    const id = el.dataset.id;
+    const item = el.closest("[data-group]");
     const els = groupEls(item.dataset.group);
     const k = els.indexOf(item);
     const j = act === "up" ? k - 1 : k + 1;
     if (k < 0 || j < 0 || j >= els.length) return;
     const ids = els.map((x) => x.dataset.item);
     [ids[k], ids[j]] = [ids[j], ids[k]];
-    saveOrder(ids);
+    saveOrder(ids, item.dataset.group);
     draw();
-    const again = document.querySelector(`.item[data-item="${CSS.escape(card.id)}"] .rail [data-act="${act}"]`);
+    const again = document.querySelector(`[data-item="${CSS.escape(id)}"] .rail [data-act="${act}"]`);
     if (again && !again.disabled) again.focus();
-    else document.querySelector(`.item[data-item="${CSS.escape(card.id)}"] .grip`)?.focus();
+    else document.querySelector(`[data-item="${CSS.escape(id)}"] .grip`)?.focus();
   } else if (act === "to" && card) {
     moveTo(card, el.dataset.to);
   } else if (act === "pick" && card) {
@@ -1393,11 +1559,28 @@ async function projectAction(act, project) {
   } else if (act === "restore") {
     if ((await changeProject(project, { archived: false })) === "ok") toast(`Restaurado: ${project.name}`);
     draw();
+  } else if (act === "complete") {
+    // PRJ-30: with open cards, ask first.
+    if (openCards(project).length) {
+      completing = project.id;
+      return draw();
+    }
+    await completeProject(project, false);
+  } else if (act === "complete-discard" || act === "complete-keep") {
+    await completeProject(project, act === "complete-discard");
+  } else if (act === "complete-cancel") {
+    completing = null;
+    draw();
+  } else if (act === "reopen") {
+    // PRJ-32: the project and its sub-projects are active again.
+    if ((await changeProject(project, { completed: false })) === "ok") toast(`Reabierto: ${project.name}`);
+    draw();
   }
 }
 
 document.addEventListener("toggle", (event) => {
   if (event.target.matches?.("details.archived")) archivedOpen = event.target.open;
+  if (event.target.matches?.("details.completed")) completedOpen = event.target.open;
 }, true);
 
 // PRJ-14: with a mouse, hovering the counter opens its list too.
@@ -1427,9 +1610,11 @@ document.addEventListener("submit", async (event) => {
     color: f.color.value || null,
     parentId: f.parentId.value || null,
   };
+  if (f.kind) next.kind = f.kind.value; // PRJ-29: only top-level projects have "Tipo"
   if (!next.name) return toast("Escribí el nombre.");
   const patch = {};
-  for (const [k, v] of Object.entries(next)) if (v !== (project[k] ?? (k === "description" ? "" : null))) patch[k] = v;
+  const stored = (k) => project[k] ?? (k === "description" ? "" : k === "kind" ? "project" : null);
+  for (const [k, v] of Object.entries(next)) if (v !== stored(k)) patch[k] = v;
   if (patch.parentId === null && !next.color) delete patch.color; // to the top level: the server picks a colour (PRJ-02)
   const result = Object.keys(patch).length ? await changeProject(project, patch) : "none";
   if (result !== "taken") projectForm = null;
@@ -1531,7 +1716,7 @@ document.addEventListener("keydown", (event) => {
       .closest(".rail")
       ?.querySelector(`[data-act="${event.key === "ArrowUp" ? "up" : "down"}"]:not(:disabled)`)
       ?.click();
-    document.querySelector(`.item[data-item="${CSS.escape(grip.dataset.grip)}"] .grip`)?.focus();
+    document.querySelector(`[data-item="${CSS.escape(grip.dataset.grip)}"] .grip`)?.focus();
   }
 });
 document.addEventListener("focusout", (event) => {
@@ -1567,10 +1752,11 @@ function sheetRows(q) {
     .filter((p) => !p.pending);
   const match = (p) => !q || fold(pathOf(p).join(" › ")).includes(fold(q));
   const row = (p) =>
-    `<button type="button" class="sheet-row" data-pick="${esc(p.id)}"><span class="dot" style="background: var(--pc-${colorOf(p) ?? "none"})" aria-hidden="true"></span><span class="sheet-name">${esc(pathOf(p).join(" › "))}</span></button>`;
+    `<button type="button" class="sheet-row" data-pick="${esc(p.id)}"><span class="dot" style="background: var(--pc-${colorOf(p) ?? "none"})" aria-hidden="true"></span>${wrench(p)}<span class="sheet-name">${esc(pathOf(p).join(" › "))}</span></button>`;
   const groups = [
     ["En curso", active.filter((p) => enCurso(p))],
-    ["Por prioridad", active.filter((p) => !enCurso(p))],
+    ["Por prioridad", active.filter((p) => !enCurso(p) && !isMaint(p))],
+    ["Mantenimiento", active.filter((p) => !enCurso(p) && isMaint(p))],
   ];
   const html = groups
     .map(([title, list]) => [title, list.filter(match)])
@@ -1640,7 +1826,7 @@ document.addEventListener("keydown", (event) => {
 document.addEventListener("pointerdown", (event) => {
   const grip = event.target.closest(".grip");
   if (!grip || event.button > 0 || isOffline()) return;
-  const item = grip.closest(".item[data-group]");
+  const item = grip.closest("[data-group]");
   if (!item) return;
   event.preventDefault();
   const rect = item.getBoundingClientRect();
@@ -1686,7 +1872,7 @@ function endDrag(cancel) {
   drag = null;
   dirty = false;
   const after = groupEls(group).map((x) => x.dataset.item);
-  if (!cancel && after.join() !== before.join()) saveOrder(after);
+  if (!cancel && after.join() !== before.join()) saveOrder(after, group);
   draw();
 }
 

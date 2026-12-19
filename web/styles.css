@@ -212,6 +212,46 @@ details.archived summary { cursor: pointer; color: var(--muted); }
 .psubs h4 { margin: 4px 0; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
 .psubs .prow { padding-left: calc(var(--depth, 0) * 20px); }
 form.add.sub { flex-wrap: wrap; }
+
+/* PRJ-10, PRJ-28 to PRJ-32: tiles en curso, priority with its rail, maintenance chips, completing. */
+.wrench { width: 14px; height: 14px; flex: none; color: var(--muted); vertical-align: -2px; }
+.chip.project .wrench { width: 12px; height: 12px; margin-right: 3px; color: var(--pc); }
+.prank { font-family: var(--f-mono); font-size: 12px; color: var(--muted); min-width: 2em; }
+.pitem { position: relative; border-top: 1px solid var(--line); }
+.ptree .pitem:first-child { border-top: none; }
+.pitem .prow { border-top: none; min-height: 70px; padding-right: 52px; }
+.pitem .rail { top: 50%; transform: translateY(-50%); }
+.pitem .rail button { height: 22px; }
+.pitem .rail .grip { height: 24px; }
+.pitem.lifting { z-index: 50; background: var(--sheet); border: 1px solid var(--accent); border-radius: 10px; opacity: 0.9; box-shadow: 0 14px 34px rgba(10, 20, 40, 0.22); pointer-events: none; }
+.ptiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; padding: 4px 14px 10px 40px; }
+.ptile { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; text-align: left; border: 1.5px solid var(--pc); border-radius: 12px; padding: 10px 12px; background: color-mix(in srgb, var(--pc) 10%, var(--sheet)); color: var(--ink); min-width: 0; }
+.ptile:hover { background: color-mix(in srgb, var(--pc) 18%, var(--sheet)); }
+.ptile-top { display: flex; justify-content: space-between; align-items: center; width: 100%; }
+.ptile .wrench { color: var(--pc); }
+.ptile .pname { font-weight: 700; font-size: 15px; overflow-wrap: anywhere; }
+.pweek { font-size: 12px; color: var(--muted); }
+.mchips { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 14px 12px 40px; }
+.mchip { display: inline-flex; align-items: center; gap: 6px; border: 1.5px solid var(--pc); border-radius: 99px; background: transparent; color: var(--ink); padding: 5px 12px; font-size: 14px; }
+.mchip .wrench { color: var(--pc); }
+.mchip.en-curso { background: var(--pc); color: var(--sheet); }
+.mchip.en-curso .wrench { color: var(--sheet); }
+details.completed { border-top: 1px solid var(--line); padding: 10px 14px 10px 40px; }
+details.completed summary { cursor: pointer; color: var(--muted); }
+.crow { display: flex; align-items: center; gap: 8px; padding: 6px 0; flex-wrap: wrap; }
+.crow .pname { flex: 1 1 8em; min-width: 0; overflow-wrap: anywhere; }
+.cdate { font-size: 12px; color: var(--muted); }
+.pconfirm { border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; background: var(--accent-soft); }
+.pconfirm p { margin: 0; font-size: 13px; color: var(--muted); }
+.celebrate { position: fixed; inset: 0; z-index: 110; pointer-events: none; }
+.celebrate-card { pointer-events: auto; position: absolute; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 4px; background: var(--ink); color: var(--sheet); border-radius: 14px; padding: 14px 20px; box-shadow: 0 14px 40px rgba(10, 20, 40, 0.3); max-width: calc(100% - 32px); text-align: center; }
+.celebrate-card strong { font-family: var(--f-display); font-weight: 400; font-size: 20px; }
+.celebrate-card .cname { overflow-wrap: anywhere; }
+.celebrate-card .star { font-size: 14px; }
+.celebrate-card button { margin-top: 6px; background: transparent; color: var(--sheet); border: 1px solid currentColor; font-weight: 700; }
+.confetti i { position: absolute; top: -12px; left: var(--x); width: 8px; height: 12px; border-radius: 2px; animation: confetti-fall var(--d) ease-in forwards; }
+@keyframes confetti-fall { to { transform: translateY(105vh) rotate(var(--r)); opacity: 0.6; } }
+@media (prefers-reduced-motion: reduce) { .confetti { display: none; } }
 .pbar { display: flex; justify-content: flex-end; padding: 8px 14px 0 40px; }
 .pbadge-wrap { position: relative; }
 .pbadge { font-size: 12px; padding: 3px 10px; border-radius: 99px; border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
