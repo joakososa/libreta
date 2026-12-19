@@ -3,6 +3,7 @@
 
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
+import { asOf } from "../src/cards";
 import { call } from "./helpers";
 
 type Link = { url: string; title: string };
@@ -35,6 +36,13 @@ const patch = (card: Pick<Card, "id">, body: Record<string, unknown>) =>
   call("PATCH", `/api/cards/${card.id}`, { body });
 
 const tick = () => new Promise((r) => setTimeout(r, 5));
+
+/** The date `offset` days from today in Argentina (UTC-3, no daylight saving), as YYYY-MM-DD. */
+const artDay = (offset: number) => {
+  const d = new Date(Date.now() - 3 * 3600_000);
+  d.setUTCDate(d.getUTCDate() + offset);
+  return d.toISOString().slice(0, 10);
+};
 
 describe("create and list", () => {
   it("CARD-25 creates an Inbox card with trimmed text, version 1 and days counted from creation (201)", async () => {
@@ -82,8 +90,9 @@ describe("create and list", () => {
   it.each([
     ["state done", { text: "x", state: "done" }],
     ["state discarded", { text: "x", state: "discarded" }],
-    ["day without week", { text: "x", state: "backlog", day: "2026-12-09" }],
-    ["time without week", { text: "x", time: "10:00" }],
+    ["a time without a day", { text: "x", time: "10:00" }],
+    ["a time on a this-week card without a day", { text: "x", state: "week", time: "10:00" }],
+    ["a day on a reference card", { text: "x", state: "reference", day: "2026-12-09" }],
   ])("CARD-25 / CARD-26 refuses to create %s (400)", async (_label, body) => {
     expect((await call("POST", "/api/cards", { body })).status).toBe(400);
   });
@@ -204,12 +213,24 @@ describe("update", () => {
   });
 
   it.each([
-    ["a day on a backlog card", { day: "2026-12-09" }],
-    ["a time on a backlog card", { time: "10:00" }],
+    ["a time on a card without a day", { time: "10:00" }],
     ["a day while moving to reference", { state: "reference", day: "2026-12-09" }],
+    ["a time while marking done", { state: "done", time: "10:00" }],
   ])("CARD-26 refuses %s (400)", async (_label, body) => {
     const card = await create({ text: "x", state: "backlog" });
     expect((await patch(card, { version: 1, ...body })).status).toBe(400);
+  });
+
+  it("CARD-26 a reference card cannot get a day (400)", async () => {
+    const card = await create({ text: "x", state: "reference" });
+    expect((await patch(card, { version: 1, day: artDay(2) })).status).toBe(400);
+  });
+
+  it("CARD-26 marking done or discarding clears the day and the time", async () => {
+    const card = await create({ text: "x", state: "week", day: artDay(1), time: "09:00" });
+    const res = await patch(card, { version: 1, state: "done" });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ state: "done", day: null, time: null });
   });
 
   it("CARD-31 changing the day clears the time unless a time is sent", async () => {
@@ -245,6 +266,145 @@ describe("update", () => {
     const discarded = await patch(card, { version: 1, state: "discarded" });
     expect(discarded.body.state).toBe("discarded");
     expect(await env.DB.prepare("SELECT id FROM cards WHERE id = ?").bind(card.id).first()).not.toBeNull();
+  });
+});
+
+describe("scheduled dates", () => {
+  it.each([
+    ["an Inbox card for in 3 days", "inbox", 3, "week"],
+    ["a Pila card for today", "backlog", 0, "week"],
+    ["a Pila card for in 6 days", "backlog", 6, "week"],
+    ["a Pila card for a day that has passed", "backlog", -2, "week"],
+    ["an Inbox card for in 7 days", "inbox", 7, "backlog"],
+    ["a this-week card for in 10 days", "week", 10, "backlog"],
+    ["a Pila card for in 40 days", "backlog", 40, "backlog"],
+  ])("CARD-26 creating %s places it by the day", async (_label, state, offset, expected) => {
+    const card = await create({ text: "x", state, day: artDay(offset as number) });
+    expect(card).toMatchObject({ state: expected, day: artDay(offset as number) });
+  });
+
+  it("CARD-26 a scheduled card can have a time", async () => {
+    const card = await create({ text: "Turno", state: "backlog", day: artDay(20), time: "10:00" });
+    expect(card).toMatchObject({ state: "backlog", day: artDay(20), time: "10:00" });
+  });
+
+  it("CARD-26 giving a Pila card a near day moves it to this week, restarting its days and its place", async () => {
+    const card = await create({ text: "x", state: "backlog" });
+    await patch(card, { version: 1, position: 3 });
+    await tick();
+    const res = await patch(card, { version: 2, day: artDay(2) });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ state: "week", day: artDay(2), position: null });
+    expect((res.body as Card).stateSince).not.toBe(card.stateSince);
+  });
+
+  it("CARD-26 / CARD-33 giving a this-week card a later day schedules it in the Pila, with its time", async () => {
+    const card = await create({ text: "x", state: "week", day: artDay(1), time: "18:00" });
+    const res = await patch(card, { version: 1, state: "backlog", day: artDay(15), time: "18:00" });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ state: "backlog", day: artDay(15), time: "18:00", position: null });
+    const later = await patch(card, { version: 2, day: artDay(9) });
+    expect(later.body).toMatchObject({ state: "backlog", day: artDay(9), time: null });
+  });
+
+  it("CARD-26 a later day sent with state week still schedules the card in the Pila", async () => {
+    const card = await create({ text: "x" });
+    const res = await patch(card, { version: 1, state: "week", day: artDay(12) });
+    expect(res.body).toMatchObject({ state: "backlog", day: artDay(12) });
+  });
+
+  it("CARD-26 / CARD-36 moving a card to another open state without a day clears the day and the time", async () => {
+    const scheduled = await create({ text: "x", state: "backlog", day: artDay(20), time: "10:00" });
+    const toWeek = await patch(scheduled, { version: 1, state: "week" });
+    expect(toWeek.body).toMatchObject({ state: "week", day: null, time: null });
+    const toPila = await patch(scheduled, { version: 2, state: "backlog" });
+    expect(toPila.body).toMatchObject({ state: "backlog", day: null, time: null });
+  });
+
+  it("CARD-26 clearing a scheduled card's day keeps it in the Pila without a time", async () => {
+    const card = await create({ text: "x", state: "backlog", day: artDay(20), time: "10:00" });
+    const res = await patch(card, { version: 1, day: null });
+    expect(res.body).toMatchObject({ state: "backlog", day: null, time: null });
+  });
+});
+
+describe("scheduled cards enter the week when read", () => {
+  const insertBacklog = async (day: string, stateSince: string) => {
+    const id = crypto.randomUUID();
+    await env.DB.prepare(
+      `INSERT INTO cards (id, text, note, links_json, state, state_since, day, time, due_date, position, project_id,
+         created_at, updated_at, version)
+       VALUES (?, 'Programada', '', '[]', 'backlog', ?, ?, NULL, NULL, 2, NULL, ?, ?, 1)`,
+    )
+      .bind(id, stateSince, day, stateSince, stateSince)
+      .run();
+    return id;
+  };
+  const read = async (id: string) => ((await call("GET", "/api/cards")).body as Card[]).find((c) => c.id === id);
+  const midnight = (day: string) => `${day}T03:00:00.000Z`;
+  const minusDays = (day: string, n: number) => {
+    const d = new Date(`${day}T12:00:00Z`);
+    d.setUTCDate(d.getUTCDate() - n);
+    return d.toISOString().slice(0, 10);
+  };
+
+  it("CARD-35 a stored Pila card whose day is near is read as a this-week card, days counted from the day it entered", async () => {
+    const day = artDay(3);
+    const id = await insertBacklog(day, "2026-01-05T12:00:00.000Z");
+    expect(await read(id)).toMatchObject({
+      state: "week",
+      day,
+      stateSince: midnight(minusDays(day, 6)),
+      position: null,
+      version: 1,
+    });
+  });
+
+  it("CARD-35 a card scheduled after it would have entered keeps its own stateSince", async () => {
+    const since = new Date(Date.now() - 60_000).toISOString();
+    const id = await insertBacklog(artDay(6), since);
+    expect(await read(id)).toMatchObject({ state: "week", stateSince: since });
+  });
+
+  it("CARD-35 a card whose day is still later stays scheduled in the Pila", async () => {
+    const id = await insertBacklog(artDay(7), "2026-01-05T12:00:00.000Z");
+    expect(await read(id)).toMatchObject({ state: "backlog", position: 2 });
+  });
+
+  it("CARD-35 a write on such a card starts from what was read and stores it", async () => {
+    const day = artDay(1);
+    const id = await insertBacklog(day, "2026-01-05T12:00:00.000Z");
+    const res = await call("PATCH", `/api/cards/${id}`, { body: { version: 1, note: "n" } });
+    expect(res.body).toMatchObject({ state: "week", stateSince: midnight(minusDays(day, 6)), note: "n", version: 2 });
+    const row = await env.DB.prepare("SELECT state, state_since FROM cards WHERE id = ?").bind(id).first();
+    expect(row).toEqual({ state: "week", state_since: midnight(minusDays(day, 6)) });
+  });
+
+  it("CARD-35 the card enters the week at 00:00 Argentina time of the day 6 days before its day", () => {
+    const card = {
+      id: crypto.randomUUID(),
+      text: "x",
+      note: "",
+      links: [],
+      projectId: null,
+      state: "backlog" as const,
+      stateSince: "2026-12-01T15:00:00.000Z",
+      day: "2027-01-16",
+      time: null,
+      dueDate: null,
+      position: 0,
+      createdAt: "2026-12-01T15:00:00.000Z",
+      updatedAt: "2026-12-01T15:00:00.000Z",
+      version: 3,
+    };
+    expect(asOf(card, new Date("2027-01-10T02:59:59.999Z"))).toEqual(card);
+    expect(asOf(card, new Date("2027-01-10T03:00:00.000Z"))).toEqual({
+      ...card,
+      state: "week",
+      stateSince: "2027-01-10T03:00:00.000Z",
+      position: null,
+    });
+    expect(asOf({ ...card, state: "inbox" }, new Date("2027-01-12T12:00:00Z")).state).toBe("inbox");
   });
 });
 
@@ -327,7 +487,7 @@ describe("audit", () => {
     await call("POST", "/api/cards", { body: { id, text: "otro" } }); // id taken
     await call("PATCH", `/api/cards/${id}`, { body: { version: 7, text: "x" } }); // stale version
     await call("PATCH", `/api/cards/${id}`, { body: { version: 1, text: " " } }); // invalid
-    await call("PATCH", `/api/cards/${id}`, { body: { version: 1, day: "2026-12-09" } }); // day outside week
+    await call("PATCH", `/api/cards/${id}`, { body: { version: 1, time: "10:00" } }); // time without a day
     expect(await auditRows(id)).toHaveLength(1);
   });
 
