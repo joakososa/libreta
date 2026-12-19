@@ -37,6 +37,15 @@ test.describe("layout", () => {
     expect(names).toEqual(["Inbox", "Hoy", "Esta semana", "Pila", "Proyectos", "Reporte", "Referencias", "Archivo"]);
   });
 
+  test("VIEW-01 the tab row never scrolls up and down (no vertical scroll bar on a computer)", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await mockCards(page, []);
+    await open(page);
+    const tabs = page.locator("nav.tabs");
+    expect(await tabs.evaluate((el) => getComputedStyle(el).overflowY)).toBe("hidden");
+    expect(await tabs.evaluate((el) => el.scrollHeight <= el.clientHeight)).toBe(true);
+  });
+
   test("VIEW-02 Inbox, Hoy, Esta semana and Pila show how many cards they hold", async ({ page }) => {
     await mockCards(page, [
       fake("i1"),

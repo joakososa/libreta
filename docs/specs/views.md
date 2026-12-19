@@ -4,6 +4,7 @@
 - Implements: ADR-0009 (PWA freshness: refresh on open and focus, cached shell)
 - Related: cards (`docs/specs/cards.md`), projects (`docs/specs/projects.md`), weekly report (`docs/specs/report.md`)
 - Changed 2026-12-18: VIEW-01, VIEW-02, VIEW-09 (marked); new VIEW-18
+- Changed 2026-12-19: VIEW-01 (marked)
 - Tests: browser tests (ADR-0011, Browser tests with Playwright in CI), recorded in `docs/tests/views.md`
 
 What each tab shows. Card states and buttons are in the cards spec. Sections are listed as written below. Inside a
@@ -14,7 +15,7 @@ them, in the order given for each tab.
 
 | Id | Requirement |
 | --- | --- |
-| VIEW-01 | The top of the screen has the title "Libreta", today's date in Spanish ("lunes 7 de diciembre"), the box to write something down (CARD-01) and the search box (CARD-19). Below them, the tabs: **Inbox, Hoy, Esta semana, Pila, Proyectos, Reporte, Referencias, Archivo**. When they do not fit the width, the tab row scrolls sideways. *(changed 2026-12-18)* |
+| VIEW-01 | The top of the screen has the title "Libreta", today's date in Spanish ("lunes 7 de diciembre"), the box to write something down (CARD-01) and the search box (CARD-19). Below them, the tabs: **Inbox, Hoy, Esta semana, Pila, Proyectos, Reporte, Referencias, Archivo**. When they do not fit the width, the tab row scrolls sideways; it never scrolls up and down, so no vertical scroll bar appears next to it. *(changed 2026-12-19)* |
 | VIEW-02 | Inbox, Hoy, Esta semana and Pila show how many cards they hold, and Proyectos how many active top-level projects there are (PRJ-35); no number when it is 0. *(changed 2026-12-18)* |
 | VIEW-03 | The app reopens on the tab that was open last time on that device. |
 | VIEW-04 | A tab with nothing to show explains what goes there (e.g. Inbox: "Inbox vacío. Lo que anotes arriba cae acá."). |

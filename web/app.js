@@ -1024,38 +1024,45 @@ function renderReporte() {
 
   // REP-05: by top-level project (sub-projects counted in it), most first, ties by priority; "Sin proyecto" last.
   const byTop = new Map();
-  let loose = 0;
-  for (const c of done) {
+  const loose = [];
+  for (const c of [...done].sort(oldest)) {
     const p = findProject(c.projectId);
     if (!p) {
-      loose += 1;
+      loose.push(c);
       continue;
     }
     const top = topOf(p);
-    if (!byTop.has(top.id)) byTop.set(top.id, { top, n: 0, own: new Map() });
+    if (!byTop.has(top.id)) byTop.set(top.id, { top, cards: [], own: new Map() });
     const entry = byTop.get(top.id);
-    entry.n += 1;
-    entry.own.set(p.id, (entry.own.get(p.id) ?? 0) + 1);
+    entry.cards.push(c);
+    if (!entry.own.has(p.id)) entry.own.set(p.id, []);
+    entry.own.get(p.id).push(c);
   }
-  const rows = [...byTop.values()].sort((a, b) => b.n - a.n || bySibling(a.top, b.top));
-  const max = Math.max(loose, ...rows.map((r) => r.n));
+  const rows = [...byTop.values()].sort((a, b) => b.cards.length - a.cards.length || bySibling(a.top, b.top));
+  const max = Math.max(loose.length, ...rows.map((r) => r.cards.length));
   const bar = (n, color) =>
     `<span class="rep-bar" style="--pc: var(--pc-${color ?? "none"})"><i style="width: ${Math.round((100 * n) / max)}%"></i></span>`;
   const row = (p, name, n, cls = "rep-row") =>
     `<div class="${cls}">${p ? dot(p) + wrench(p) : `<span class="dot" aria-hidden="true"></span>`}<span class="rep-name">${esc(name)}</span><span class="rep-n">${n}</span>${bar(n, p ? colorOf(p) : null)}</div>`;
+  // REP-08: the tasks behind a number, in the order they were done, with the day.
+  const tasks = (list) =>
+    `<ul class="rep-tasks">${list
+      .map((c) => `<li><span class="rep-task">${esc(c.text)}</span><span class="rep-when">${esc(fmtShort(isoDay(new Date(c.stateSince))).replace(/ \S+$/, ""))}</span></li>`)
+      .join("")}</ul>`;
+  const opens = (p, name, list, cls) => `<details><summary>${row(p, name, list.length, cls)}</summary>${tasks(list)}</details>`;
   const projectsHtml = rows
-    .map(({ top, n, own }) => {
+    .map(({ top, cards: list, own }) => {
       const subs = [...own.entries()].filter(([id]) => id !== top.id);
-      if (!subs.length) return row(top, top.name, n);
+      if (!subs.length) return opens(top, top.name, list);
       const subRows = subs
-        .map(([id, k]) => ({ p: findProject(id), k }))
-        .sort((a, b) => b.k - a.k || bySibling(a.p, b.p))
-        .map(({ p, k }) => row(p, pathOf(p).slice(1).join(" › "), k, "rep-row rep-sub"));
-      const direct = own.get(top.id) ? row(top, `Directas en ${top.name}`, own.get(top.id), "rep-row rep-sub") : "";
-      return `<details><summary>${row(top, top.name, n)}</summary>${subRows.join("")}${direct}</details>`;
+        .map(([id, l]) => ({ p: findProject(id), l }))
+        .sort((a, b) => b.l.length - a.l.length || bySibling(a.p, b.p))
+        .map(({ p, l }) => opens(p, pathOf(p).slice(1).join(" › "), l, "rep-row rep-sub"));
+      const direct = own.get(top.id) ? opens(top, `Directas en ${top.name}`, own.get(top.id), "rep-row rep-sub") : "";
+      return `<details><summary>${row(top, top.name, list.length)}</summary>${subRows.join("")}${direct}</details>`;
     })
     .join("");
-  const looseHtml = loose ? row(null, "Sin proyecto", loose) : "";
+  const looseHtml = loose.length ? opens(null, "Sin proyecto", loose) : "";
 
   return (
     nav +
