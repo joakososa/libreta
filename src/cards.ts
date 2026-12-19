@@ -2,6 +2,7 @@
 // tools (actor "mcp") and the import script (actor "script"), so the rules hold whoever writes.
 
 import { auditIfChanged, type Actor } from "./core/audit";
+import { uuidV5 } from "./core/uuid";
 import { isUuid, projectExists } from "./projects";
 
 export const TEXT_MAX = 500;
@@ -14,6 +15,18 @@ export const STATES = ["inbox", "week", "backlog", "reference", "done", "discard
 export type CardState = (typeof STATES)[number];
 /** States a card can be created in: a card is never created already done or discarded (CARD-25). */
 const CREATE_STATES: readonly CardState[] = ["inbox", "week", "backlog", "reference"];
+
+/** CARD-42: how a card repeats. `weekdays` (1 = Monday … 7 = Sunday) only with `week`; `monthDay` only with `month`. */
+export interface Repeat {
+  every: number;
+  unit: "day" | "week" | "month" | "year";
+  weekdays?: number[];
+  monthDay?: number;
+}
+const UNITS = ["day", "week", "month", "year"] as const;
+
+/** Fixed namespace for the ids of the repetitions the server creates (CARD-43). Never change it. */
+export const REPEAT_NAMESPACE = "3c9e2a71-8d4b-4f60-b5a2-71e0c4d9f816";
 
 export interface Link {
   url: string;
@@ -32,6 +45,8 @@ export interface Card {
   time: string | null;
   dueDate: string | null;
   position: number | null;
+  repeat: Repeat | null;
+  repeatOf: string | null;
   createdAt: string;
   updatedAt: string;
   version: number;
@@ -49,6 +64,8 @@ interface CardRow {
   time: string | null;
   due_date: string | null;
   position: number | null;
+  repeat_json: string | null;
+  repeat_of: string | null;
   created_at: string;
   updated_at: string;
   version: number;
@@ -66,13 +83,15 @@ const fromRow = (row: CardRow): Card => ({
   time: row.time,
   dueDate: row.due_date,
   position: row.position,
+  repeat: row.repeat_json === null ? null : (JSON.parse(row.repeat_json) as Repeat),
+  repeatOf: row.repeat_of,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
   version: row.version,
 });
 
 export type CardResult =
-  | { ok: true; value: Card; created?: boolean }
+  | { ok: true; value: Card; created?: boolean; next?: Card }
   | { ok: false; error: "invalid"; message: string }
   | { ok: false; error: "not_found" }
   | { ok: false; error: "conflict"; current: Card };
@@ -174,6 +193,33 @@ function projectId(value: unknown): string | null {
   return value.toLowerCase();
 }
 
+/** CARD-42: a repeat rule, normalised (weekdays in order). */
+function repeat(value: unknown): Repeat | null {
+  if (value === null) return null;
+  if (typeof value !== "object" || Array.isArray(value)) return fail("repeat must be an object or null");
+  const { every, unit, weekdays, monthDay, ...rest } = value as Record<string, unknown>;
+  if (Object.keys(rest).length > 0) fail(`repeat cannot have: ${Object.keys(rest).join(", ")}`);
+  if (typeof every !== "number" || !Number.isInteger(every) || every < 1 || every > 99) fail("repeat.every must be an integer 1 to 99");
+  if (typeof unit !== "string" || !(UNITS as readonly string[]).includes(unit)) fail(`repeat.unit must be one of: ${UNITS.join(", ")}`);
+  const out: Repeat = { every: every as number, unit: unit as Repeat["unit"] };
+  if (unit === "week") {
+    const ok =
+      Array.isArray(weekdays) &&
+      weekdays.length > 0 &&
+      weekdays.every((d) => Number.isInteger(d) && d >= 1 && d <= 7) &&
+      new Set(weekdays).size === weekdays.length;
+    if (!ok) fail("repeat.weekdays must be one or more different days 1 (Monday) to 7 (Sunday)");
+    out.weekdays = [...(weekdays as number[])].sort((a, b) => a - b);
+  } else if (weekdays !== undefined) fail("repeat.weekdays is only for unit week");
+  if (unit === "month") {
+    if (typeof monthDay !== "number" || !Number.isInteger(monthDay) || monthDay < 1 || monthDay > 31) {
+      fail("repeat.monthDay must be an integer 1 to 31");
+    }
+    out.monthDay = monthDay as number;
+  } else if (monthDay !== undefined) fail("repeat.monthDay is only for unit month");
+  return out;
+}
+
 function stateSince(value: unknown, now: Date): string {
   if (typeof value !== "string" || !ISO_TIME.test(value) || Number.isNaN(Date.parse(value))) {
     return fail("stateSince must be an ISO 8601 time");
@@ -237,6 +283,56 @@ export function asOf(card: Card, now: Date): Card {
   return { ...card, state: "week", stateSince: card.stateSince > entered ? card.stateSince : entered, position: null };
 }
 
+/** ISO weekday of a date: 1 = Monday … 7 = Sunday. */
+const isoWeekday = (day: string): number => new Date(`${day}T12:00:00Z`).getUTCDay() || 7;
+
+const daysBetween = (from: string, to: string): number =>
+  Math.round((Date.parse(`${to}T12:00:00Z`) - Date.parse(`${from}T12:00:00Z`)) / 86_400_000);
+
+/** `day` of the month `months` after the month of `from`, or the month's last day if it has no such day. */
+function monthDate(from: string, months: number, day: number): string {
+  const [y, m] = from.split("-").map(Number) as [number, number];
+  const first = new Date(Date.UTC(y, m - 1 + months, 1));
+  const last = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
+  first.setUTCDate(Math.min(day, last));
+  return first.toISOString().slice(0, 10);
+}
+
+/**
+ * CARD-39 (ADR-0016): the day of the next repetition: the first date the rule gives after `from` (the done card's
+ * day) and not before `today`, so a late repetition never creates overdue copies.
+ */
+export function nextOccurrence(rule: Repeat, from: string, today: string): string {
+  const ok = (day: string) => day > from && day >= today;
+  switch (rule.unit) {
+    case "day": {
+      const skip = Math.max(1, Math.ceil(daysBetween(from, today) / rule.every));
+      return addDays(from, skip * rule.every);
+    }
+    case "week": {
+      // Weeks start on Monday; the cycle counts from the week of `from`.
+      const anchor = addDays(from, 1 - isoWeekday(from));
+      let day = addDays(from, 1);
+      if (today > day) day = today;
+      for (;;) {
+        const week = Math.floor(daysBetween(anchor, day) / 7);
+        if (week % rule.every === 0 && rule.weekdays!.includes(isoWeekday(day)) && ok(day)) return day;
+        // Jump to the next week of the cycle when this week is not one.
+        day = week % rule.every === 0 ? addDays(day, 1) : addDays(anchor, (week + rule.every - (week % rule.every)) * 7);
+      }
+    }
+    case "month":
+    case "year": {
+      const months = rule.unit === "month" ? rule.every : rule.every * 12;
+      const dayOfMonth = rule.unit === "month" ? rule.monthDay! : Number(from.slice(8));
+      for (let k = rule.unit === "month" ? 0 : 1; ; k++) {
+        const day = monthDate(from, k * months, dayOfMonth);
+        if (ok(day)) return day;
+      }
+    }
+  }
+}
+
 // ---- Reads ------------------------------------------------------------------------------------------------------
 
 /** Every card, in any state, oldest first (listCards in docs/openapi.yaml), as it reads at `now` (CARD-35). */
@@ -263,6 +359,7 @@ export interface CreateInput {
   time?: unknown;
   dueDate?: unknown;
   projectId?: unknown;
+  repeat?: unknown;
 }
 
 /**
@@ -286,7 +383,9 @@ export async function createCard(
     const sentState = input.state === undefined ? "inbox" : state(input.state, CREATE_STATES);
     const day = input.day === undefined ? null : nullableDate(input.day, "day");
     const cardTime = input.time === undefined ? null : time(input.time);
+    const cardRepeat = input.repeat === undefined ? null : repeat(input.repeat);
     checkDayAndTime(sentState, day, cardTime);
+    checkRepeat(sentState, day, cardRepeat);
     const cardState = placeByDay(sentState, day, todayIn(now));
     const ts = now.toISOString();
     card = {
@@ -301,6 +400,8 @@ export async function createCard(
       time: cardTime,
       dueDate: input.dueDate === undefined ? null : nullableDate(input.dueDate, "dueDate"),
       position: null,
+      repeat: cardRepeat,
+      repeatOf: null,
       createdAt: ts,
       updatedAt: ts,
       version: 1,
@@ -315,8 +416,8 @@ export async function createCard(
     db
       .prepare(
         `INSERT OR IGNORE INTO cards (id, text, note, links_json, state, state_since, day, time, due_date, position,
-           project_id, created_at, updated_at, version)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+           project_id, repeat_json, repeat_of, created_at, updated_at, version)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
       )
       .bind(...rowValues(card), card.createdAt, card.updatedAt),
     auditIfChanged(db, {
@@ -347,6 +448,13 @@ function checkDayAndTime(cardState: CardState, day: string | null, cardTime: str
 
 const OPEN_STATES: readonly CardState[] = ["inbox", "week", "backlog"];
 
+/** CARD-42: a repeating card is open and has a day to count from. */
+function checkRepeat(cardState: CardState, day: string | null, rule: Repeat | null) {
+  if (rule === null) return;
+  if (!OPEN_STATES.includes(cardState)) fail("a reference, done or discarded card does not repeat");
+  if (day === null) fail("a repeating card needs a day");
+}
+
 /** CARD-26: an open card with a day is in this week if the day is near, and scheduled in the Pila if it is later. */
 function placeByDay(cardState: CardState, day: string | null, today: string): CardState {
   if (day === null || !OPEN_STATES.includes(cardState)) return cardState;
@@ -364,6 +472,7 @@ const EDITABLE = [
   "time",
   "dueDate",
   "position",
+  "repeat",
 ] as const;
 
 /** Partial update with optimistic concurrency (CARD-26, CARD-29 to CARD-31). There is no delete: discarding is a state. */
@@ -397,6 +506,7 @@ export async function updateCard(
     if (has("dueDate")) patch.dueDate = nullableDate(input.dueDate, "dueDate");
     if (has("position")) patch.position = position(input.position);
     if (has("projectId")) patch.projectId = projectId(input.projectId);
+    if (has("repeat")) patch.repeat = repeat(input.repeat);
   } catch (error) {
     if (error instanceof Invalid) return invalid(error.message);
     throw error;
@@ -420,8 +530,11 @@ export async function updateCard(
   else day = before.day;
   // CARD-31: a new day clears the time unless a time comes with it.
   const cardTime = has("time") ? patch.time! : day !== before.day ? null : before.time;
+  // CARD-42: a closed card does not repeat; sending a repeat with a closed state is refused.
+  const cardRepeat = has("repeat") ? patch.repeat! : open ? before.repeat : null;
   try {
     checkDayAndTime(sentState, day, cardTime);
+    checkRepeat(sentState, day, cardRepeat);
   } catch (error) {
     if (error instanceof Invalid) return invalid(error.message);
     throw error;
@@ -442,29 +555,120 @@ export async function updateCard(
     day,
     time: cardTime,
     dueDate: has("dueDate") ? patch.dueDate! : before.dueDate,
+    repeat: cardRepeat,
     // CARD-31: a card that lands in another section goes to its end, unless a position comes with it.
     position: has("position") ? patch.position! : stateChanged || dayChanged ? null : before.position,
     updatedAt: ts,
     version: before.version + 1,
   };
 
-  const [update] = await db.batch([
+  const statements: D1PreparedStatement[] = [
     db
       .prepare(
         `UPDATE cards SET text = ?, note = ?, links_json = ?, state = ?, state_since = ?, day = ?, time = ?,
-           due_date = ?, position = ?, project_id = ?, updated_at = ?, version = version + 1
+           due_date = ?, position = ?, project_id = ?, repeat_json = ?, repeat_of = ?, updated_at = ?,
+           version = version + 1
          WHERE id = ? AND version = ?`,
       )
       .bind(...rowValues(after).slice(1), ts, id, before.version),
     auditIfChanged(db, { changedAt: ts, actor, operation: "update", entity: "cards", entityId: id, before, after }),
-  ]);
+  ];
+  // The rest of the batch only applies if this card's own update did (someone else may have written first).
+  const mainApplied = { sql: "EXISTS (SELECT 1 FROM cards WHERE id = ? AND version = ? AND updated_at = ?)", args: [id, after.version, ts] };
 
-  if (update?.meta.changes === 1) return { ok: true, value: after };
+  // CARD-39, CARD-40, CARD-43: done, or discarded keeping the repeat, creates the next repetition.
+  let next: Card | undefined;
+  const closing = OPEN_STATES.includes(before.state) && (after.state === "done" || after.state === "discarded");
+  const keepsRepeat = !has("repeat") || patch.repeat !== null;
+  if (closing && before.repeat !== null && before.day !== null && keepsRepeat) {
+    const made = await repetitionStatements(db, before, before.repeat, before.day, actor, now, mainApplied);
+    statements.push(...made.statements);
+    next = made.next;
+  }
+  // CARD-44: a card that leaves done (or discarded) back to an open state takes back the open card it created.
+  if (!OPEN_STATES.includes(before.state) && OPEN_STATES.includes(after.state)) {
+    const { results } = await db
+      .prepare("SELECT * FROM cards WHERE repeat_of = ? AND state IN ('inbox', 'week', 'backlog')")
+      .bind(id)
+      .all<CardRow>();
+    for (const row of results) statements.push(...discardStatements(db, asOf(fromRow(row), now), actor, now, mainApplied));
+  }
+
+  const [update] = await db.batch(statements);
+  if (update?.meta.changes === 1) return { ok: true, value: after, ...(next ? { next } : {}) };
 
   // Someone else wrote between our read and our update.
   const current = await getCard(db, id);
   if (!current) return { ok: false, error: "not_found" };
   return { ok: false, error: "conflict", current };
+}
+
+/**
+ * CARD-39, CARD-43 (ADR-0016): the statements that create the next repetition of `card` (same text, note, links,
+ * project, repeat and time; no due date; placed by its day, CARD-26), with its audit row, when `when` holds. Its id
+ * comes from the card's id and day, so a retry never makes two: if that card already exists and was discarded
+ * (Deshacer, CARD-44), it is brought back instead; if it is open or done, nothing is written.
+ */
+async function repetitionStatements(
+  db: D1Database,
+  card: Card,
+  rule: Repeat,
+  day: string,
+  actor: Actor,
+  now: Date,
+  when: { sql: string; args: unknown[] },
+): Promise<{ statements: D1PreparedStatement[]; next?: Card }> {
+  const ts = now.toISOString();
+  const id = await uuidV5(`${card.id}/${day}`, REPEAT_NAMESPACE);
+  const nextDay = nextOccurrence(rule, day, todayIn(now));
+  const fresh = {
+    text: card.text,
+    note: card.note,
+    links: card.links,
+    projectId: card.projectId,
+    state: placeByDay("week", nextDay, todayIn(now)),
+    stateSince: ts,
+    day: nextDay,
+    time: card.time,
+    dueDate: null,
+    position: null,
+    repeat: rule,
+    repeatOf: card.id,
+    updatedAt: ts,
+  };
+  const existing = await getCard(db, id, now);
+  if (existing && existing.state !== "discarded") return { statements: [] };
+  if (existing) {
+    const next: Card = { ...existing, ...fresh, version: existing.version + 1 };
+    return {
+      next,
+      statements: [
+        db
+          .prepare(
+            `UPDATE cards SET text = ?, note = ?, links_json = ?, state = ?, state_since = ?, day = ?, time = ?,
+               due_date = ?, position = ?, project_id = ?, repeat_json = ?, repeat_of = ?, updated_at = ?,
+               version = version + 1
+             WHERE id = ? AND version = ? AND ${when.sql}`,
+          )
+          .bind(...rowValues(next).slice(1), ts, id, existing.version, ...when.args),
+        auditIfChanged(db, { changedAt: ts, actor, operation: "update", entity: "cards", entityId: id, before: existing, after: next }),
+      ],
+    };
+  }
+  const next: Card = { id, ...fresh, createdAt: ts, version: 1 };
+  return {
+    next,
+    statements: [
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO cards (id, text, note, links_json, state, state_since, day, time, due_date, position,
+             project_id, repeat_json, repeat_of, created_at, updated_at, version)
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1 WHERE ${when.sql}`,
+        )
+        .bind(...rowValues(next), ts, ts, ...when.args),
+      auditIfChanged(db, { changedAt: ts, actor, operation: "create", entity: "cards", entityId: id, before: null, after: next }),
+    ],
+  };
 }
 
 /** PRJ-39: the Inbox, this-week and Pila cards of these projects. */
@@ -500,13 +704,15 @@ export function discardStatements(
     day: null,
     time: null,
     position: null,
+    repeat: null,
     updatedAt: ts,
     version: card.version + 1,
   };
   return [
     db
       .prepare(
-        `UPDATE cards SET state = 'discarded', state_since = ?, day = NULL, time = NULL, position = NULL, updated_at = ?,
+        `UPDATE cards SET state = 'discarded', state_since = ?, day = NULL, time = NULL, position = NULL, repeat_json = NULL,
+           updated_at = ?,
            version = version + 1
          WHERE id = ? AND version = ? AND ${when.sql}`,
       )
@@ -515,7 +721,7 @@ export function discardStatements(
   ];
 }
 
-/** Column values in table order, from `id` to `project_id`. */
+/** Column values from `id` to `repeat_of`, in the order the statements above list them. */
 function rowValues(card: Card) {
   return [
     card.id,
@@ -529,5 +735,7 @@ function rowValues(card: Card) {
     card.dueDate,
     card.position,
     card.projectId,
+    card.repeat === null ? null : JSON.stringify(card.repeat),
+    card.repeatOf,
   ] as const;
 }

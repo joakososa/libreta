@@ -85,7 +85,7 @@ paths:
   /api/cards/{id}:
     patch:
       operationId: updateCard
-      summary: Changes the fields sent (rules CARD-26 and CARD-29 to CARD-31 in docs/specs/cards.md; its project, PRJ-23).
+      summary: Changes the fields sent (rules CARD-26, CARD-29 to CARD-31 and CARD-42 to CARD-44 in docs/specs/cards.md; its project, PRJ-23). Marking a repeating card done, or discarding it keeping its repeat, also creates the next one (CARD-43).
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       requestBody:
@@ -284,10 +284,25 @@ components:
         time: { oneOf: [{ $ref: "#/components/schemas/Time" }, { type: "null" }], description: Only with a day (CARD-26). }
         dueDate: { oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }] }
         position: { type: [integer, "null"], minimum: 0, description: Place in a manually ordered section; null = after the ordered ones (CARD-31). }
+        repeat: { oneOf: [{ $ref: "#/components/schemas/Repeat" }, { type: "null" }], description: "How it repeats (CARD-42); only on open cards with a day. Marking it done creates the next one (CARD-43)." }
+        repeatOf: { oneOf: [{ $ref: "#/components/schemas/Uuid" }, { type: "null" }], description: For a repetition the server created, the card it came from (CARD-43). }
         createdAt: { $ref: "#/components/schemas/Instant" }
         updatedAt: { $ref: "#/components/schemas/Instant" }
         version: { type: integer, minimum: 1, description: Starts at 1, +1 on every change (ADR-0005). }
-      required: [id, text, note, links, projectId, state, stateSince, day, time, dueDate, position, createdAt, updatedAt, version]
+      required: [id, text, note, links, projectId, state, stateSince, day, time, dueDate, position, repeat, repeatOf, createdAt, updatedAt, version]
+      additionalProperties: false
+
+    Repeat:
+      description: >
+        How a card repeats (CARD-42): every `every` days, weeks (on `weekdays`, 1 = Monday … 7 = Sunday), months (on
+        `monthDay`; a month without that day uses its last day) or years (on the day's date).
+      type: object
+      properties:
+        every: { type: integer, minimum: 1, maximum: 99 }
+        unit: { type: string, enum: [day, week, month, year] }
+        weekdays: { type: array, minItems: 1, maxItems: 7, uniqueItems: true, items: { type: integer, minimum: 1, maximum: 7 }, description: Only and always with unit week. }
+        monthDay: { type: integer, minimum: 1, maximum: 31, description: Only and always with unit month. }
+      required: [every, unit]
       additionalProperties: false
 
     CardCreate:
@@ -302,6 +317,7 @@ components:
         day: { oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }] }
         time: { oneOf: [{ $ref: "#/components/schemas/Time" }, { type: "null" }] }
         dueDate: { oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }] }
+        repeat: { oneOf: [{ $ref: "#/components/schemas/Repeat" }, { type: "null" }], description: Needs a day (CARD-42). }
       required: [text]
       additionalProperties: false
 
@@ -320,6 +336,7 @@ components:
         time: { oneOf: [{ $ref: "#/components/schemas/Time" }, { type: "null" }] }
         dueDate: { oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }] }
         position: { type: [integer, "null"], minimum: 0 }
+        repeat: { oneOf: [{ $ref: "#/components/schemas/Repeat" }, { type: "null" }], description: "null stops the repetition; sent as null with state discarded, no next card is created (CARD-40, CARD-43)." }
       required: [version]
       minProperties: 2
       additionalProperties: false

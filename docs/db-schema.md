@@ -18,11 +18,13 @@ one that has been deployed; add a new one. Names in English (ADR-0010, English f
 | `due_date` | TEXT NULL | `YYYY-MM-DD` |
 | `position` | INTEGER NULL | place in a manually ordered section |
 | `project_id` | TEXT NULL FK → `projects.id` | the card's project; NULL = none (added by `0003_projects.sql`) |
+| `repeat_json` | TEXT NULL | the repeat rule `{ every, unit, weekdays?, monthDay? }` as JSON (CARD-42); only on open cards with a day (enforced in code); NULL = does not repeat (added by `0007_card_repeat.sql`) |
+| `repeat_of` | TEXT NULL | for a repetition the server created, the id of the card it came from (CARD-43); NULL otherwise (added by `0007_card_repeat.sql`) |
 | `created_at`, `updated_at` | TEXT NOT NULL | ISO 8601 UTC |
 | `version` | INTEGER NOT NULL DEFAULT 1 | ADR-0005 |
 
 No `deleted_at`: a card is never deleted; `discarded` is its soft delete (ADR-0006). Indexes `cards_state (state)`,
-`cards_project (project_id)`. `0006_cards_scheduled_days.sql` rebuilds the table to replace the CHECK that kept
+`cards_project (project_id)`, `cards_repeat_of (repeat_of)`. `0006_cards_scheduled_days.sql` rebuilds the table to replace the CHECK that kept
 `day` and `time` to this week's cards (rows, columns and indexes unchanged).
 
 ## `projects`

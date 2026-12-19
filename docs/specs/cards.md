@@ -7,6 +7,7 @@
   (`docs/specs/capture.md`), weekly report (`docs/specs/report.md`), ADR-0015 (Scheduled cards enter the week when read,
   not by a job), ADR-0016 (Recurring cards spawn the next occurrence when done)
 - Changed 2026-12-18: CARD-05, CARD-11, CARD-15, CARD-16, CARD-19, CARD-26 (marked); new CARD-33 to CARD-44
+- Changed 2026-12-19: CARD-42, CARD-44 (marked; details found while building the server, plan PR 20)
 - Contract: `docs/openapi.yaml` (ADR-0014) · Schema: `docs/db-schema.md`
 - Tests: written in the implementation PRs, recorded in `docs/tests/cards.md`
 
@@ -136,9 +137,9 @@ in quotes, e.g. "Anotar".
 
 | Id | Requirement |
 | --- | --- |
-| CARD-42 | A `repeat` is `{ every, unit, weekdays?, monthDay? }`: `every` an integer 1–99; `unit` one of `day`, `week`, `month`, `year`; `weekdays` (1 = Monday … 7 = Sunday, at least one, no repeats) only and always with `week`; `monthDay` (1–31) only and always with `month`; a month without that day uses its last day. A card with a repeat must have a day and be in the Inbox, this week or the Pila; anything else is refused. |
+| CARD-42 | A `repeat` is `{ every, unit, weekdays?, monthDay? }`: `every` an integer 1–99; `unit` one of `day`, `week`, `month`, `year`; `weekdays` (1 = Monday … 7 = Sunday, at least one, no repeats) only and always with `week`; `monthDay` (1–31) only and always with `month`; a month without that day uses its last day. A card with a repeat must have a day and be in the Inbox, this week or the Pila; anything else is refused. A card that is marked done or discarded no longer repeats (its `repeat` is cleared; the next card carries it, CARD-43), so "Deshacer" sends the repeat back with the rest (CARD-41). *(changed 2026-12-19)* |
 | CARD-43 | **The next repetition is created by the server**, in the same transaction as the change that marks the card done or discards it while keeping its repeat (CARD-39, CARD-40), whoever writes (app, Claude or script): its id is derived from the done card's id and day, so a retry never creates two (ADR-0007), and its `repeatOf` is the done card's id. A discard that also clears the repeat creates none. Each created card has its own audit row (CARD-32). |
-| CARD-44 | When a repeating card **leaves done** back to an open state (Deshacer, CARD-41), the server discards, in the same transaction, the open card whose `repeatOf` is that card's id (if any), with its own audit row. |
+| CARD-44 | When a repeating card **leaves done or discarded** back to an open state (Deshacer, CARD-41; also after "Saltear esta", CARD-40), the server discards, in the same transaction, the open card whose `repeatOf` is that card's id (if any), with its own audit row. Marking it done again brings that same card back (its id is the same, CARD-43), never a second one. *(changed 2026-12-19)* |
 
 ## Rules the server keeps
 
