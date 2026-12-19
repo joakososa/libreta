@@ -1,4 +1,4 @@
-// Spec: docs/specs/projects.md (server rules PRJ-16 to PRJ-24) and the contract docs/openapi.yaml (ADR-0014).
+// Spec: docs/specs/projects.md (server rules PRJ-16 to PRJ-24 and PRJ-36 to PRJ-40) and the contract docs/openapi.yaml (ADR-0014).
 // Test data is invented.
 
 import { env } from "cloudflare:workers";
@@ -12,6 +12,9 @@ type Project = {
   color: string | null;
   parentId: string | null;
   archivedAt: string | null;
+  kind: "project" | "maintenance";
+  position: number | null;
+  completedAt: string | null;
   createdAt: string;
   updatedAt: string;
   version: number;
@@ -59,6 +62,9 @@ describe("create and list", () => {
       color: "green",
       parentId: null,
       archivedAt: null,
+      kind: "project",
+      position: null,
+      completedAt: null,
       version: 1,
     });
     expect(res.body.createdAt).toBe(res.body.updatedAt);
@@ -265,6 +271,201 @@ describe("cards and projects", () => {
   });
 });
 
+describe("kind, priority and completion", () => {
+  const card = async (body: Record<string, unknown>) => {
+    const res = await call("POST", "/api/cards", { body });
+    expect(res.status).toBe(201);
+    return res.body as { id: string; state: string; version: number; projectId: string | null };
+  };
+  const getCard = async (id: string) =>
+    ((await call("GET", "/api/cards")).body as { id: string; state: string; version: number; projectId: string | null; day: string | null }[]).find(
+      (c) => c.id === id,
+    )!;
+
+  it("PRJ-36 a new top-level project is of kind project unless given; maintenance can be chosen", async () => {
+    expect((await create({ name: unique("Viaje"), color: "red" })).kind).toBe("project");
+    expect((await create({ name: unique("Casa"), color: "red", kind: "maintenance" })).kind).toBe("maintenance");
+  });
+
+  it("PRJ-36 a sub-project takes its parent's kind; sending another one is refused (400)", async () => {
+    const casa = await create({ name: unique("Casa"), color: "amber", kind: "maintenance" });
+    expect((await create({ name: "Cocina", parentId: casa.id })).kind).toBe("maintenance");
+    expect((await create({ name: "Baño", parentId: casa.id, kind: "maintenance" })).kind).toBe("maintenance");
+    const refused = await call("POST", "/api/projects", { body: { name: "Patio", parentId: casa.id, kind: "project" } });
+    expect(refused.status).toBe(400);
+    const cocina = (await list()).find((p) => p.parentId === casa.id && p.name === "Cocina")!;
+    expect((await patch(cocina, { version: 1, kind: "project" })).status).toBe(400);
+    expect((await get(cocina.id)).version).toBe(1);
+  });
+
+  it("PRJ-36 changing a top-level project's kind changes its whole subtree, each versioned and audited", async () => {
+    const top = await create({ name: unique("Moto"), color: "orange" });
+    const mid = await create({ name: "Service", parentId: top.id });
+    const leaf = await create({ name: "Cubiertas", parentId: mid.id });
+    const res = await patch(top, { version: 1, kind: "maintenance" });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ kind: "maintenance", version: 2 });
+    for (const id of [mid.id, leaf.id]) {
+      expect(await get(id)).toMatchObject({ kind: "maintenance", version: 2 });
+      const rows = await auditRows(id);
+      expect(rows.map((r) => r.operation)).toEqual(["create", "update"]);
+      expect(JSON.parse(rows[1]!.before_json as string).kind).toBe("project");
+      expect(JSON.parse(rows[1]!.after_json as string).kind).toBe("maintenance");
+    }
+  });
+
+  it("PRJ-36 a project moved under a parent takes the parent's kind, with its sub-projects", async () => {
+    const casa = await create({ name: unique("Casa"), color: "amber", kind: "maintenance" });
+    const huerta = await create({ name: unique("Huerta"), color: "green" });
+    const riego = await create({ name: "Riego", parentId: huerta.id });
+    const moved = await patch(huerta, { version: 1, parentId: casa.id });
+    expect(moved.status).toBe(200);
+    expect(moved.body.kind).toBe("maintenance");
+    expect(await get(riego.id)).toMatchObject({ kind: "maintenance", version: 2 });
+    // Sending a kind that is not the new parent's is refused.
+    const other = await create({ name: unique("Otro"), color: "blue" });
+    expect((await patch(other, { version: 1, parentId: casa.id, kind: "project" })).status).toBe(400);
+    // Back at the top level it keeps its kind until changed.
+    const back = await patch(huerta, { version: 2, parentId: null });
+    expect(back.body.kind).toBe("maintenance");
+  });
+
+  it("PRJ-36 a completed project cannot become maintenance (400)", async () => {
+    const p = await create({ name: unique("Mudanza"), color: "teal" });
+    const done = await patch(p, { version: 1, completed: true });
+    expect(done.status).toBe(200);
+    expect((await patch(p, { version: 2, kind: "maintenance" })).status).toBe(400);
+    expect(await get(p.id)).toMatchObject({ kind: "project", version: 2 });
+  });
+
+  it("PRJ-37 a new project has no position; a position can be set and cleared", async () => {
+    const p = await create({ name: unique("Prio"), color: "red" });
+    expect(p.position).toBeNull();
+    expect((await patch(p, { version: 1, position: 3 })).body.position).toBe(3);
+    expect((await patch(p, { version: 2, position: null })).body.position).toBeNull();
+  });
+
+  it("PRJ-37 moving to another parent clears the position unless the same change sends one", async () => {
+    const a = await create({ name: unique("A"), color: "red" });
+    const b = await create({ name: unique("B"), color: "blue" });
+    const sub = await create({ name: "Sub", parentId: a.id });
+    await patch(sub, { version: 1, position: 2 });
+    const moved = await patch(sub, { version: 2, parentId: b.id });
+    expect(moved.body.position).toBeNull();
+    await patch(sub, { version: 3, position: 4 });
+    const movedWith = await patch(sub, { version: 4, parentId: a.id, position: 0 });
+    expect(movedWith.body.position).toBe(0);
+    // A rename keeps it.
+    expect((await patch(sub, { version: 5, name: "Sub nuevo" })).body.position).toBe(0);
+  });
+
+  it("PRJ-37 maintenance projects keep no position", async () => {
+    const casa = await create({ name: unique("Casa"), color: "amber", kind: "maintenance" });
+    expect((await patch(casa, { version: 1, position: 1 })).status).toBe(400);
+    const p = await create({ name: unique("Auto"), color: "red" });
+    const sub = await create({ name: "Seguro", parentId: p.id });
+    await patch(p, { version: 1, position: 2 });
+    await patch(sub, { version: 1, position: 0 });
+    const changed = await patch(p, { version: 2, kind: "maintenance" });
+    expect(changed.body).toMatchObject({ kind: "maintenance", position: null });
+    expect((await get(sub.id)).position).toBeNull();
+  });
+
+  it("PRJ-38 completing sets completedAt on the project and its open sub-projects, each versioned and audited", async () => {
+    const top = await create({ name: unique("Blog"), color: "purple" });
+    const mid = await create({ name: "Diseño", parentId: top.id });
+    const leaf = await create({ name: "Logo", parentId: mid.id });
+    const early = await create({ name: "Dominio", parentId: top.id });
+    const shelved = await create({ name: "Podcast", parentId: top.id });
+    const earlyDone = (await patch(early, { version: 1, completed: true })).body as Project;
+    await patch(shelved, { version: 1, archived: true });
+    await new Promise((r) => setTimeout(r, 5));
+
+    const res = await patch(top, { version: 1, completed: true });
+    expect(res.status).toBe(200);
+    expect(res.body.completedAt).not.toBeNull();
+    for (const id of [mid.id, leaf.id]) {
+      expect(await get(id)).toMatchObject({ completedAt: res.body.completedAt, version: 2 });
+      expect((await auditRows(id)).map((r) => r.operation)).toEqual(["create", "update"]);
+    }
+    expect(await get(early.id)).toMatchObject({ completedAt: earlyDone.completedAt, version: 2 }); // already completed: untouched
+    expect(await get(shelved.id)).toMatchObject({ completedAt: null, version: 2 }); // archived: untouched
+  });
+
+  it("PRJ-38 reopening clears completedAt on the project and every sub-project below it", async () => {
+    const top = await create({ name: unique("Curso"), color: "indigo" });
+    const sub = await create({ name: "Módulo 1", parentId: top.id });
+    await patch(top, { version: 1, completed: true });
+    const reopened = await patch(top, { version: 2, completed: false });
+    expect(reopened.status).toBe(200);
+    expect(reopened.body.completedAt).toBeNull();
+    expect(await get(sub.id)).toMatchObject({ completedAt: null, version: 3 });
+  });
+
+  it("PRJ-38 completing a maintenance project, an archived one or one whose parent is completed is refused (400)", async () => {
+    const casa = await create({ name: unique("Casa"), color: "amber", kind: "maintenance" });
+    expect((await patch(casa, { version: 1, completed: true })).status).toBe(400);
+    const shelved = await create({ name: unique("Guardado"), color: "red" });
+    await patch(shelved, { version: 1, archived: true });
+    expect((await patch(shelved, { version: 2, completed: true })).status).toBe(400);
+    const top = await create({ name: unique("Tesis"), color: "blue" });
+    const sub = await create({ name: "Capítulo", parentId: top.id });
+    await patch(top, { version: 1, completed: true });
+    await patch(sub, { version: 2, completed: false }); // reopened alone, under a completed parent
+    expect((await patch(sub, { version: 3, completed: true })).status).toBe(400);
+    expect((await get(casa.id)).completedAt).toBeNull();
+  });
+
+  it("PRJ-18 a completed project is not active: nothing can be created or moved under it (400)", async () => {
+    const done = await create({ name: unique("Terminado"), color: "green" });
+    await patch(done, { version: 1, completed: true });
+    expect((await call("POST", "/api/projects", { body: { name: "Nuevo", parentId: done.id } })).status).toBe(400);
+    const other = await create({ name: unique("Suelto"), color: "red" });
+    expect((await patch(other, { version: 1, parentId: done.id })).status).toBe(400);
+  });
+
+  it("PRJ-39 completing with discardOpenCards discards the open cards of the subtree, each audited", async () => {
+    const top = await create({ name: unique("Feria"), color: "pink" });
+    const sub = await create({ name: "Stand", parentId: top.id });
+    const inbox = await card({ text: "idea", projectId: top.id });
+    const week = await card({ text: "comprar telas", projectId: sub.id, state: "week" });
+    const pila = await card({ text: "flyers", projectId: sub.id, state: "backlog" });
+    const ref = await card({ text: "proveedores", projectId: top.id, state: "reference" });
+    const done = await card({ text: "reservar lugar", projectId: top.id, state: "week" });
+    await call("PATCH", `/api/cards/${done.id}`, { body: { version: 1, state: "done" } });
+    const outside = await card({ text: "otra cosa", state: "backlog" });
+
+    const res = await patch(top, { version: 1, completed: true, discardOpenCards: true });
+    expect(res.status).toBe(200);
+    for (const c of [inbox, week, pila]) {
+      expect(await getCard(c.id)).toMatchObject({ state: "discarded", version: 2, projectId: c.projectId, day: null });
+      const rows = await auditRows(c.id);
+      expect(rows.map((r) => r.operation)).toEqual(["create", "update"]);
+      expect(JSON.parse(rows[1]!.after_json as string).state).toBe("discarded");
+    }
+    expect(await getCard(ref.id)).toMatchObject({ state: "reference", version: 1 });
+    expect(await getCard(done.id)).toMatchObject({ state: "done", version: 2 });
+    expect(await getCard(outside.id)).toMatchObject({ state: "backlog", version: 1 });
+  });
+
+  it("PRJ-39 completing without discardOpenCards leaves the cards where they are", async () => {
+    const p = await create({ name: unique("Rifa"), color: "cyan" });
+    const c = await card({ text: "vender números", projectId: p.id, state: "backlog" });
+    expect((await patch(p, { version: 1, completed: true })).status).toBe(200);
+    expect(await getCard(c.id)).toMatchObject({ state: "backlog", version: 1, projectId: p.id });
+  });
+
+  it("PRJ-40 a card's project may be a completed project", async () => {
+    const p = await create({ name: unique("Hecho"), color: "red" });
+    const kept = await card({ text: "queda", projectId: p.id, state: "backlog" });
+    expect((await patch(p, { version: 1, completed: true })).status).toBe(200);
+    expect((await getCard(kept.id)).projectId).toBe(p.id);
+    expect((await call("POST", "/api/cards", { body: { text: "nueva", projectId: p.id } })).status).toBe(201);
+    const loose = await card({ text: "suelta" });
+    expect((await call("PATCH", `/api/cards/${loose.id}`, { body: { version: 1, projectId: p.id } })).status).toBe(200);
+  });
+});
+
 describe("validation and audit", () => {
   it.each([
     ["body is an array", ["x"]],
@@ -277,6 +478,9 @@ describe("validation and audit", () => {
     ["description over 2000 chars", { name: "x", description: "d".repeat(2001) }],
     ["color not in the palette", { name: "x", color: "#ff0000" }],
     ["parentId not a UUID", { name: "x", parentId: "casa" }],
+    ["kind not project or maintenance", { name: "x", kind: "hobby" }],
+    ["a position (a new project goes last)", { name: "x", position: 0 }],
+    ["completedAt", { name: "x", completedAt: "2026-01-01T00:00:00.000Z" }],
   ])("createProject refuses an invalid creation with 400: %s", async (_label, body) => {
     const res = await call("POST", "/api/projects", { body });
     expect(res.status).toBe(400);
@@ -290,6 +494,14 @@ describe("validation and audit", () => {
     ["a field that cannot change", { version: 1, createdAt: "2020-01-01T00:00:00.000Z" }],
     ["archived not a boolean", { version: 1, archived: "yes" }],
     ["name blank", { version: 1, name: " " }],
+    ["kind not project or maintenance", { version: 1, kind: "hobby" }],
+    ["position negative", { version: 1, position: -1 }],
+    ["position not an integer", { version: 1, position: 1.5 }],
+    ["completed not a boolean", { version: 1, completed: "yes" }],
+    ["completedAt sent directly", { version: 1, completedAt: "2026-01-01T00:00:00.000Z" }],
+    ["discardOpenCards without completing", { version: 1, discardOpenCards: true }],
+    ["discardOpenCards when reopening", { version: 1, completed: false, discardOpenCards: true }],
+    ["discardOpenCards not a boolean", { version: 1, completed: true, discardOpenCards: "yes" }],
   ])("updateProject refuses an invalid update with 400: %s", async (_label, body) => {
     const p = await create({ name: unique("Valida"), color: "red" });
     expect((await patch(p, body)).status).toBe(400);
