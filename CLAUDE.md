@@ -127,8 +127,8 @@ Commits in a PR follow that order (tests commit, then implementation commit) whe
 | 17 | Projects server: `kind`, `position`, `completedAt` (PRJ-36 to PRJ-40): migration, contract, API, MCP, audit | Done (2026-12-19, #17) |
 | 18 | PWA projects: priority (PRJ-28), maintenance (PRJ-29), complete and celebrate (PRJ-30, PRJ-32), en curso (PRJ-31); then the 6 "Mantenimiento …" projects are renamed and set to maintenance through the connector, with Joaquin's OK | Done (2026-12-19, #18). The 6 projects renamed and set to maintenance through the connector (2026-12-19) |
 | 19 | Scheduled dates: day rule (CARD-26), "Otra fecha…" (CARD-33, CARD-34, CARD-36), read-time rule (CARD-35, ADR-0015), Pila "Programadas" (VIEW-09) | Done (2026-12-19, #19) |
-| 20 | Repeating cards, server (CARD-39, CARD-42 to CARD-44, ADR-0016): migration, contract, API, MCP, audit | In review |
-| 21 | Repeating cards, PWA: "Repetir" in the editor (CARD-37), chip (CARD-38), done toast (CARD-39), "Saltear esta" / "Terminar repetición" (CARD-40), Deshacer (CARD-41) | Planned |
+| 20 | Repeating cards, server (CARD-39, CARD-42 to CARD-44, ADR-0016): migration, contract, API, MCP, audit | Done (2026-12-19, #20) |
+| 21 | Repeating cards, PWA: "Repetir" in the editor (CARD-37), chip (CARD-38), done toast (CARD-39), "Saltear esta" / "Terminar repetición" (CARD-40), Deshacer (CARD-41) | In review |
 | 22 | Weekly report tab (`REP-*`, VIEW-01, VIEW-18) | Planned |
 
 Plan numbers are the GitHub PR numbers. If a row needs two PRs, split it here before opening them.
