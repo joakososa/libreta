@@ -7,6 +7,7 @@ cards (`mockCards` in `e2e/helpers.ts`), so what each tab shows does not depend 
 | Requirement | Test | What it proves |
 | --- | --- | --- |
 | VIEW-01: layout and tabs | `VIEW-01 title, date, writing box, search and the tabs in order` | Today's date in Argentina time; tabs in the agreed order, Reporte between Proyectos and Referencias |
+| VIEW-01: no vertical scroll on the tab row | `VIEW-01 the tab row never scrolls up and down (no vertical scroll bar on a computer)` | At a computer's width the tab row has nothing to scroll up and down, so no vertical scroll bar shows |
 | VIEW-02: counts on tabs | `VIEW-02 Inbox, Hoy, Esta semana and Pila show how many cards they hold`, `VIEW-02 no number when a tab is empty` | Overdue cards count in Hoy; Referencias shows no number. Proyectos: see PRJ-35 in `docs/tests/projects.md` |
 | VIEW-03: last tab remembered | `VIEW-03 reopens on the tab that was open last time` | Reopening lands where you were |
 | VIEW-04: empty tabs explain themselves | `VIEW-04 an empty tab explains what goes there` | No blank screen |

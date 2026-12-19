@@ -129,7 +129,8 @@ Commits in a PR follow that order (tests commit, then implementation commit) whe
 | 19 | Scheduled dates: day rule (CARD-26), "Otra fecha…" (CARD-33, CARD-34, CARD-36), read-time rule (CARD-35, ADR-0015), Pila "Programadas" (VIEW-09) | Done (2026-12-19, #19) |
 | 20 | Repeating cards, server (CARD-39, CARD-42 to CARD-44, ADR-0016): migration, contract, API, MCP, audit | Done (2026-12-19, #20) |
 | 21 | Repeating cards, PWA: "Repetir" in the editor (CARD-37), chip (CARD-38), done toast (CARD-39), "Saltear esta" / "Terminar repetición" (CARD-40), Deshacer (CARD-41) | Done (2026-12-19, #21) |
-| 22 | Weekly report tab (`REP-*`, VIEW-01, VIEW-18) | In review |
+| 22 | Weekly report tab (`REP-*`, VIEW-01, VIEW-18) | Done (2026-12-19, #22) |
+| 23 | Fixes after using it: no vertical scroll bar on the tabs (VIEW-01), the tasks behind each number in the report (REP-08) | In review |
 
 Plan numbers are the GitHub PR numbers. If a row needs two PRs, split it here before opening them.
 

@@ -105,7 +105,7 @@ test.describe("weekly report", () => {
     expect(await width(0)).toBe("100%");
     expect(await width(3)).toBe("33%"); // maintenance goes after on a tie (PRJ-28)
     // Casa has sub-projects with tasks: it opens to show them with their own numbers.
-    await page.locator(".rep-projects details summary", { hasText: "Casa" }).click();
+    await page.locator(".rep-projects > details > summary", { hasText: "Casa" }).click();
     const sub = page.locator(".rep-projects details summary > .rep-sub");
     await expect(sub.locator(".rep-name")).toHaveText(["Cocina", "Directas en Casa"]);
     await expect(sub.locator(".rep-n")).toHaveText(["2", "1"]);
