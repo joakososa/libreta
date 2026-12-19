@@ -203,17 +203,52 @@ function splitLinks(raw: string): { text: string; found: Link[] } {
  * imported cards obey exactly what the API enforces. Each throws on a value the API would refuse. */
 export const cardRules = { text, checkTextLength, note, link, links: checkLinksCount, date, time, position, splitLinks };
 
-// ---- Reads ------------------------------------------------------------------------------------------------------
+// ---- Days ---------------------------------------------------------------------------------------------------------
 
-/** Every card, in any state, oldest first (listCards in docs/openapi.yaml). */
-export async function listCards(db: D1Database): Promise<Card[]> {
-  const { results } = await db.prepare("SELECT * FROM cards ORDER BY created_at, id").all<CardRow>();
-  return results.map(fromRow);
+/** Argentina is UTC-3 all year (no daylight saving), so its midnight is 03:00 UTC. */
+const ART_OFFSET_MS = 3 * 3600_000;
+
+/** Today's date in Argentina, YYYY-MM-DD (CARD-11). */
+export const todayIn = (now: Date): string => new Date(now.getTime() - ART_OFFSET_MS).toISOString().slice(0, 10);
+
+/** The date `n` days after `day` (YYYY-MM-DD; `n` may be negative). */
+export function addDays(day: string, n: number): string {
+  const d = new Date(`${day}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
 }
 
-export async function getCard(db: D1Database, id: string): Promise<Card | null> {
+/** 00:00 in Argentina of `day`, as an ISO time. */
+const artMidnight = (day: string): string => `${day}T03:00:00.000Z`;
+
+/** CARD-26: a day within the next 7 days (today included, or already passed) is this week's; a later one waits in
+ * the Pila, scheduled. */
+const isNear = (day: string, today: string): boolean => day <= addDays(today, 6);
+
+/**
+ * CARD-35 (ADR-0015, Scheduled cards enter the week when read): how a stored card reads at `now`. A Pila card whose
+ * day has come within the next 7 days is a this-week card, its days in stage counted from 00:00 of the first day it
+ * was within them (or from when it was scheduled, if later), at the end of its section. Every other card reads as
+ * stored. Pure, so every reader (API, MCP, the read before a write) sees the same card.
+ */
+export function asOf(card: Card, now: Date): Card {
+  if (card.state !== "backlog" || card.day === null || !isNear(card.day, todayIn(now))) return card;
+  const entered = artMidnight(addDays(card.day, -6));
+  return { ...card, state: "week", stateSince: card.stateSince > entered ? card.stateSince : entered, position: null };
+}
+
+// ---- Reads ------------------------------------------------------------------------------------------------------
+
+/** Every card, in any state, oldest first (listCards in docs/openapi.yaml), as it reads at `now` (CARD-35). */
+export async function listCards(db: D1Database, now: Date = new Date()): Promise<Card[]> {
+  const { results } = await db.prepare("SELECT * FROM cards ORDER BY created_at, id").all<CardRow>();
+  return results.map((row) => asOf(fromRow(row), now));
+}
+
+/** One card as it reads at `now` (CARD-35). */
+export async function getCard(db: D1Database, id: string, now: Date = new Date()): Promise<Card | null> {
   const row = await db.prepare("SELECT * FROM cards WHERE id = ?").bind(id).first<CardRow>();
-  return row ? fromRow(row) : null;
+  return row ? asOf(fromRow(row), now) : null;
 }
 
 // ---- Writes -----------------------------------------------------------------------------------------------------
@@ -248,12 +283,11 @@ export async function createCard(
     else return invalid("id must be a UUID");
 
     const split = splitLinks(text(input.text));
-    const cardState = input.state === undefined ? "inbox" : state(input.state, CREATE_STATES);
+    const sentState = input.state === undefined ? "inbox" : state(input.state, CREATE_STATES);
     const day = input.day === undefined ? null : nullableDate(input.day, "day");
     const cardTime = input.time === undefined ? null : time(input.time);
-    if (cardState !== "week" && (day !== null || cardTime !== null)) {
-      fail("day and time are only for this week's cards (state week)");
-    }
+    checkDayAndTime(sentState, day, cardTime);
+    const cardState = placeByDay(sentState, day, todayIn(now));
     const ts = now.toISOString();
     card = {
       id,
@@ -303,6 +337,20 @@ export async function createCard(
   if (existing && existing.text === card.text) return { ok: true, value: existing, created: false };
   if (existing) return { ok: false, error: "conflict", current: existing };
   return { ok: false, error: "not_found" };
+}
+
+/** CARD-26: only open cards (Inbox, this week, Pila) have a day, and a time needs a day. */
+function checkDayAndTime(cardState: CardState, day: string | null, cardTime: string | null) {
+  if (day !== null && !OPEN_STATES.includes(cardState)) fail("a reference, done or discarded card has no day");
+  if (cardTime !== null && day === null) fail("a time needs a day");
+}
+
+const OPEN_STATES: readonly CardState[] = ["inbox", "week", "backlog"];
+
+/** CARD-26: an open card with a day is in this week if the day is near, and scheduled in the Pila if it is later. */
+function placeByDay(cardState: CardState, day: string | null, today: string): CardState {
+  if (day === null || !OPEN_STATES.includes(cardState)) return cardState;
+  return isNear(day, today) ? "week" : "backlog";
 }
 
 const EDITABLE = [
@@ -355,24 +403,31 @@ export async function updateCard(
   }
   if (patch.projectId && !(await projectExists(db, patch.projectId))) return invalid("projectId: unknown project");
 
-  const before = await getCard(db, id);
+  // CARD-35: the write starts from the card as it reads now, so what is stored is what everyone already saw.
+  const before = await getCard(db, id, now);
   if (!before) return { ok: false, error: "not_found" };
   if (before.version !== input.version) return { ok: false, error: "conflict", current: before };
 
   const ts = now.toISOString();
-  const nextState = patch.state ?? before.state;
-  const stateChanged = nextState !== before.state;
+  const sentState = patch.state ?? before.state;
+  const open = OPEN_STATES.includes(sentState);
 
-  // CARD-26: only this week's cards have a day and a time.
-  let day: string | null = null;
-  let cardTime: string | null = null;
-  if (nextState === "week") {
-    day = has("day") ? patch.day! : before.day;
-    // CARD-31: a new day clears the time unless a time comes with it.
-    cardTime = has("time") ? patch.time! : day !== before.day ? null : before.time;
-  } else if ((has("day") && patch.day !== null) || (has("time") && patch.time !== null)) {
-    return invalid("day and time are only for this week's cards (state week)");
+  // CARD-26 / CARD-36: moving to another state without sending a day clears the day ("Volver a la Pila");
+  // a closed card has no day.
+  let day: string | null;
+  if (has("day")) day = patch.day!;
+  else if (!open || sentState !== before.state) day = null;
+  else day = before.day;
+  // CARD-31: a new day clears the time unless a time comes with it.
+  const cardTime = has("time") ? patch.time! : day !== before.day ? null : before.time;
+  try {
+    checkDayAndTime(sentState, day, cardTime);
+  } catch (error) {
+    if (error instanceof Invalid) return invalid(error.message);
+    throw error;
   }
+  const nextState = placeByDay(sentState, day, todayIn(now));
+  const stateChanged = nextState !== before.state;
   const dayChanged = day !== before.day;
 
   const after: Card = {

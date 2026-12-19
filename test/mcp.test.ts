@@ -108,6 +108,11 @@ const listCards = async (args: Record<string, unknown> = {}) =>
   (await callTool("libreta_list_cards", args)).data as { today: string; cards: Card[] };
 const todayAR = () =>
   new Intl.DateTimeFormat("en-CA", { timeZone: "America/Argentina/Buenos_Aires", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+const dayAR = (offset: number) => {
+  const d = new Date(`${todayAR()}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + offset);
+  return d.toISOString().slice(0, 10);
+};
 
 describe("tools", () => {
   it("MCP-05 tools/list returns exactly the seven Libreta tools, with descriptions and input schemas", async () => {
@@ -182,6 +187,27 @@ describe("cards", () => {
     const day = todayAR();
     const c = await addCard({ text: "turno", state: "week", day, time: "10:30", projectId: p.id, dueDate: day });
     expect(c).toMatchObject({ state: "week", day, time: "10:30", projectId: p.id, dueDate: day });
+  });
+
+  it("MCP-09 / CARD-26 libreta_add_card schedules a card for a later day in the Pila", async () => {
+    const day = dayAR(14);
+    const c = await addCard({ text: "turno lejano", state: "week", day, time: "09:00" });
+    expect(c).toMatchObject({ state: "backlog", day, time: "09:00" });
+  });
+
+  it("MCP-07 / MCP-08 / CARD-35 a Pila card whose day is near is read as a this-week card", async () => {
+    const id = crypto.randomUUID();
+    const ts = "2026-01-05T12:00:00.000Z";
+    await env.DB.prepare(
+      `INSERT INTO cards (id, text, note, links_json, state, state_since, day, time, due_date, position, project_id,
+         created_at, updated_at, version)
+       VALUES (?, 'programada', '', '[]', 'backlog', ?, ?, NULL, NULL, NULL, NULL, ?, ?, 1)`,
+    )
+      .bind(id, ts, dayAR(2), ts, ts)
+      .run();
+    const { data } = await callTool("libreta_list_cards", { states: ["week"], query: "programada" });
+    expect((data as { cards: Card[] }).cards.find((c) => c.id === id)).toMatchObject({ state: "week" });
+    expect((await callTool("libreta_get_card", { id })).data).toMatchObject({ state: "week" });
   });
 
   it("MCP-09 a repeated creation (same id, same text) returns the existing card and creates nothing", async () => {

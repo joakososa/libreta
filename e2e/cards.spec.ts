@@ -12,10 +12,17 @@ import {
   dayName,
   goTab,
   open,
+  sectionTexts,
   todayAR,
   unique,
   write,
 } from "./helpers";
+
+/** "15 ene": how the app writes a date in the scheduled chip and the toasts (CARD-33). */
+const dayMonth = (iso: string) =>
+  new Intl.DateTimeFormat("es-AR", { timeZone: "UTC", day: "numeric", month: "short" })
+    .format(new Date(`${iso}T12:00:00Z`))
+    .replace(/\./g, "");
 
 test.describe("writing something down", () => {
   test("CARD-01 the box creates the card where the open tab says", async ({ page, request }) => {
@@ -176,7 +183,7 @@ test.describe("moving a card", () => {
 });
 
 test.describe("day of a this-week card", () => {
-  test("CARD-11 the day selector offers the next 7 days and 'Sin día'; today sends the card to Hoy", async ({ page, request }) => {
+  test("CARD-11 the day selector offers the next 7 days, 'Otra fecha…' and 'Sin día'; today sends the card to Hoy", async ({ page, request }) => {
     const c = await apiCreate(request, { text: unique("elegir día"), state: "backlog" });
     await open(page);
     await goTab(page, "Pila");
@@ -186,6 +193,7 @@ test.describe("day of a this-week card", () => {
       `${dayName(today)} · hoy`,
       `${dayName(addDays(today, 1))} · mañana`,
       ...[2, 3, 4, 5, 6].map((k) => dayName(addDays(today, k))),
+      "Otra fecha…",
     ]);
     await card(page, c.text).getByLabel("Día").selectOption(today);
     await expect(page.locator("#toast")).toContainText("Anotado para hoy");
@@ -194,6 +202,66 @@ test.describe("day of a this-week card", () => {
     // On a this-week card, "Sin día" keeps it in the week, under "Cuando pueda".
     await card(page, c.text).getByLabel("Día").selectOption("");
     await expect.poll(async () => apiGet(request, c.id)).toMatchObject({ state: "week", day: null });
+  });
+});
+
+test.describe("scheduled dates", () => {
+  test("CARD-33 'Otra fecha…' schedules a card for a later date: it waits in the Pila under Programadas with its chip", async ({ page, request }) => {
+    const c = await apiCreate(request, { text: unique("otra fecha"), state: "backlog" });
+    const day = addDays(todayAR(), 20);
+    await open(page);
+    await goTab(page, "Pila");
+    await card(page, c.text).getByLabel("Día").selectOption({ label: "Otra fecha…" });
+    await card(page, c.text).getByLabel("Otra fecha").fill(day);
+    await expect(page.locator("#toast")).toContainText(`Programada para el ${dayMonth(day)} · está en la Pila`);
+    await expect.poll(async () => apiGet(request, c.id)).toMatchObject({ state: "backlog", day });
+    await expect(card(page, c.text).locator("[data-chip='scheduled']")).toHaveText(`para el ${dayMonth(day)}`);
+    expect(await sectionTexts(page, "Programadas")).toContain(c.text);
+  });
+
+  test("CARD-33 from this week, 'Otra fecha…' moves the card to the Pila, scheduled", async ({ page, request }) => {
+    const c = await apiCreate(request, { text: unique("posponer"), state: "week", day: addDays(todayAR(), 1) });
+    const day = addDays(todayAR(), 9);
+    await open(page);
+    await goTab(page, "Esta semana");
+    await card(page, c.text).getByLabel("Día").selectOption({ label: "Otra fecha…" });
+    await card(page, c.text).getByLabel("Otra fecha").fill(day);
+    await expect.poll(async () => apiGet(request, c.id)).toMatchObject({ state: "backlog", day });
+    await expect(card(page, c.text)).toHaveCount(0);
+  });
+
+  test("CARD-33 a date after the due date is saved with a warning", async ({ page, request }) => {
+    const due = addDays(todayAR(), 8);
+    const c = await apiCreate(request, { text: unique("tarde"), state: "backlog", dueDate: due });
+    const day = addDays(todayAR(), 15);
+    await open(page);
+    await goTab(page, "Pila");
+    await card(page, c.text).getByLabel("Día").selectOption({ label: "Otra fecha…" });
+    await card(page, c.text).getByLabel("Otra fecha").fill(day);
+    await expect(page.locator("#toast")).toContainText(`Queda después de la fecha límite (vence ${dayMonth(due)})`);
+    await expect.poll(async () => apiGet(request, c.id)).toMatchObject({ state: "backlog", day, dueDate: due });
+  });
+
+  test("CARD-33 the day selector of a scheduled card shows its date; a day of this week moves it to the week", async ({ page, request }) => {
+    const day = addDays(todayAR(), 12);
+    const c = await apiCreate(request, { text: unique("traer"), state: "backlog", day });
+    await open(page);
+    await goTab(page, "Pila");
+    const select = card(page, c.text).getByLabel("Día");
+    await expect(select.locator("option:checked")).toHaveText(`para el ${dayMonth(day)}`);
+    await select.selectOption(addDays(todayAR(), 1));
+    await expect.poll(async () => apiGet(request, c.id)).toMatchObject({ state: "week", day: addDays(todayAR(), 1) });
+  });
+
+  test("CARD-36 'Volver a la Pila' clears the day: the card is not scheduled", async ({ page, request }) => {
+    const c = await apiCreate(request, { text: unique("volver"), state: "week", day: addDays(todayAR(), 3) });
+    await open(page);
+    await goTab(page, "Esta semana");
+    await card(page, c.text).getByRole("button", { name: "Volver a la Pila" }).click();
+    await expect.poll(async () => apiGet(request, c.id)).toMatchObject({ state: "backlog", day: null });
+    await goTab(page, "Pila");
+    expect(await sectionTexts(page, "Sin fecha")).toContain(c.text);
+    await expect(card(page, c.text).locator("[data-chip='scheduled']")).toHaveCount(0);
   });
 });
 
@@ -293,7 +361,7 @@ test.describe("editing", () => {
     await form.getByLabel("Nota / para qué").fill("detalle");
     await form.getByLabel("Dónde va").selectOption("week");
     const day = addDays(todayAR(), 2);
-    await form.getByLabel("Día").selectOption(day);
+    await form.getByLabel("Día").fill(day);
     await form.getByLabel("Hora").fill("18:30");
     await form.getByLabel("Fecha límite").fill("2027-03-01");
     await form.getByRole("button", { name: "Quitar" }).click();
@@ -310,6 +378,19 @@ test.describe("editing", () => {
       dueDate: "2027-03-01",
       links: [{ url: "https://example.org/nuevo", title: "Nuevo" }],
     });
+  });
+
+  test("CARD-16 / CARD-33 the editor's 'Día' takes any date: a later one schedules the card in the Pila", async ({ page, request }) => {
+    const c = await apiCreate(request, { text: unique("editor lejos"), state: "week", day: addDays(todayAR(), 1) });
+    await open(page);
+    await goTab(page, "Esta semana");
+    await card(page, c.text).getByRole("button", { name: "Editar" }).click();
+    const form = page.locator(`form[data-form="${c.id}"]`);
+    const day = addDays(todayAR(), 30);
+    await form.getByLabel("Día").fill(day);
+    await form.getByLabel("Hora").fill("11:45");
+    await form.getByRole("button", { name: "Guardar" }).click();
+    await expect.poll(async () => apiGet(request, c.id)).toMatchObject({ state: "backlog", day, time: "11:45" });
   });
 
   test("CARD-16 '+ link' opens the editor on the link field; 'Cancelar' discards", async ({ page, request }) => {
@@ -449,6 +530,15 @@ test.describe("manual order, time and due date", () => {
     expect(order.indexOf(later.text)).toBeLessThan(order.indexOf(first.text));
     await goTab(page, "Esta semana");
     await expect(card(page, elsewhere.text).locator("[data-chip='time']")).toHaveText("09:15");
+  });
+
+  test("CARD-22 a scheduled card with a time shows both in its chip", async ({ page, request }) => {
+    const day = addDays(todayAR(), 25);
+    const c = await apiCreate(request, { text: unique("programada con hora"), state: "backlog", day, time: "10:00" });
+    await open(page);
+    await goTab(page, "Pila");
+    await expect(card(page, c.text).locator("[data-chip='scheduled']")).toHaveText(`para el ${dayMonth(day)} · 10:00`);
+    await expect(card(page, c.text).locator("[data-chip='time']")).toHaveCount(0);
   });
 
   test("CARD-23 a due date shows as a chip, red when 3 days or less remain or it passed", async ({ page, request }) => {

@@ -13,8 +13,8 @@ one that has been deployed; add a new one. Names in English (ADR-0010, English f
 | `links_json` | TEXT NOT NULL DEFAULT '[]' | JSON array of `{ url, title }`, up to 20 |
 | `state` | TEXT NOT NULL | `inbox` \| `week` \| `backlog` \| `reference` \| `done` \| `discarded` (CHECK) |
 | `state_since` | TEXT NOT NULL | ISO 8601 UTC, when it entered its current state |
-| `day` | TEXT NULL | `YYYY-MM-DD`; only when `state = 'week'` (CHECK) |
-| `time` | TEXT NULL | `HH:MM`; only when `state = 'week'` (CHECK) |
+| `day` | TEXT NULL | `YYYY-MM-DD`; only when `state` is `inbox`, `week` or `backlog` (CHECK). On a `backlog` card it is a scheduled date (CARD-33); such a card is read as `week` once the day is near (CARD-35, ADR-0015) |
+| `time` | TEXT NULL | `HH:MM`; only with a `day` (CHECK) |
 | `due_date` | TEXT NULL | `YYYY-MM-DD` |
 | `position` | INTEGER NULL | place in a manually ordered section |
 | `project_id` | TEXT NULL FK → `projects.id` | the card's project; NULL = none (added by `0003_projects.sql`) |
@@ -22,7 +22,8 @@ one that has been deployed; add a new one. Names in English (ADR-0010, English f
 | `version` | INTEGER NOT NULL DEFAULT 1 | ADR-0005 |
 
 No `deleted_at`: a card is never deleted; `discarded` is its soft delete (ADR-0006). Indexes `cards_state (state)`,
-`cards_project (project_id)`.
+`cards_project (project_id)`. `0006_cards_scheduled_days.sql` rebuilds the table to replace the CHECK that kept
+`day` and `time` to this week's cards (rows, columns and indexes unchanged).
 
 ## `projects`
 

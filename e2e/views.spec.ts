@@ -141,16 +141,20 @@ test.describe("tabs", () => {
     await expect(tab(page, "Hoy")).toHaveAttribute("aria-selected", "true");
   });
 
-  test("VIEW-09 Pila: due-dated cards first, nearest first, then the rest", async ({ page }) => {
+  test("VIEW-09 Pila: scheduled cards first, nearest day first; then due-dated, nearest first; then the rest", async ({ page }) => {
     await mockCards(page, [
       fake("sin fecha", { state: "backlog" }),
+      fake("para en 30", { state: "backlog", day: addDays(today, 30) }),
+      fake("para en 10 con límite", { state: "backlog", day: addDays(today, 10), dueDate: addDays(today, 40) }),
       fake("vence en 9", { state: "backlog", dueDate: addDays(today, 9) }),
       fake("vence en 8", { state: "backlog", dueDate: addDays(today, 8) }),
     ]);
     await open(page);
     await goTab(page, "Pila");
-    expect(await page.locator("#view .sec h3").allTextContents()).toEqual(["Con fecha límite", "Sin fecha"]);
+    expect(await page.locator("#view .sec h3").allTextContents()).toEqual(["Programadas", "Con fecha límite", "Sin fecha"]);
+    expect(await sectionTexts(page, "Programadas")).toEqual(["para en 10 con límite", "para en 30"]);
     expect(await sectionTexts(page, "Con fecha límite")).toEqual(["vence en 8", "vence en 9"]);
+    expect(await sectionTexts(page, "Sin fecha")).toEqual(["sin fecha"]);
   });
 
   test("VIEW-11 Referencias: every reference, newest first", async ({ page }) => {
