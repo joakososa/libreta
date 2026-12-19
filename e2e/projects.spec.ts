@@ -22,6 +22,7 @@ import {
   todayAR,
   unique,
   write,
+  type Project,
 } from "./helpers";
 
 const today = todayAR();
@@ -30,10 +31,30 @@ const dotColor = (page: Page, name: string) =>
     .locator(".dot")
     .evaluate((el) => getComputedStyle(el).backgroundColor);
 
-async function openProject(page: Page, name: string) {
+/** Opens a project from the Proyectos tab; a sub-project through its parents' pages (PRJ-10, PRJ-11). */
+async function openProject(page: Page, ...path: string[]) {
   await goTab(page, "Proyectos");
-  await projectRow(page, name).click();
-  await expect(page.locator(".ptitle")).toHaveText(name);
+  for (const name of path) {
+    const exact = new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
+    await page.locator(".prow, .mchip", { has: page.locator(".pname", { hasText: exact }) }).first().click();
+    await expect(page.locator(".ptitle")).toHaveText(name);
+  }
+}
+
+/** Answers project writes in the browser, so tests on served (invented) projects can change them. */
+async function fakeProjectWrites(page: Page, projects: Project[]) {
+  const sent: { id: string; body: Record<string, unknown> }[] = [];
+  await page.route("**/api/projects/*", async (route) => {
+    if (route.request().method() !== "PATCH") return route.continue();
+    const id = route.request().url().split("/").pop()!;
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    sent.push({ id, body });
+    const p = projects.find((x) => x.id === id)!;
+    const { version: _v, ...fields } = body;
+    Object.assign(p, fields, { version: p.version + 1 });
+    await route.fulfill({ json: p });
+  });
+  return sent;
 }
 
 test.describe("structure and colour", () => {
@@ -55,7 +76,7 @@ test.describe("structure and colour", () => {
     await page.getByRole("button", { name: "Crear" }).click();
     await expect(projectRow(page, sub)).toBeVisible(); // listed on the parent's page
     await goTab(page, "Proyectos");
-    await expect(projectRow(page, sub)).toHaveAttribute("data-depth", "1");
+    await expect(projectRow(page, sub)).toHaveCount(0); // sub-projects live on their parent's page (PRJ-10)
   });
 
   test("PRJ-02 a top-level project created without a colour gets one", async ({ page, request }) => {
@@ -72,25 +93,26 @@ test.describe("structure and colour", () => {
   test("PRJ-03 a sub-project shows its parent's colour until it gets its own; 'Igual que el padre' goes back", async ({ page, request }) => {
     const parent = await apiProject(request, { name: unique("Padre"), color: "green" });
     const child = await apiProject(request, { name: unique("Hijo"), parentId: parent.id });
+    const parentDot = () => page.locator(".phead .dot").evaluate((el) => getComputedStyle(el).backgroundColor);
     await open(page);
-    await goTab(page, "Proyectos");
-    expect(await dotColor(page, child.name)).toBe(await dotColor(page, parent.name));
+    await openProject(page, parent.name);
+    expect(await dotColor(page, child.name)).toBe(await parentDot());
 
-    await openProject(page, child.name);
-    await page.getByRole("button", { name: "Editar" }).click();
+    await openProject(page, parent.name, child.name);
+    await page.locator(".ppage").getByRole("button", { name: "Editar" }).click();
     await page.getByRole("radio", { name: "Violeta" }).check();
     await page.getByRole("button", { name: "Guardar" }).click();
     await expect.poll(async () => (await apiGetProject(request, child.id)).color).toBe("purple");
-    await goTab(page, "Proyectos");
-    expect(await dotColor(page, child.name)).not.toBe(await dotColor(page, parent.name));
+    await openProject(page, parent.name);
+    expect(await dotColor(page, child.name)).not.toBe(await parentDot());
 
-    await openProject(page, child.name);
-    await page.getByRole("button", { name: "Editar" }).click();
+    await openProject(page, parent.name, child.name);
+    await page.locator(".ppage").getByRole("button", { name: "Editar" }).click();
     await page.getByRole("radio", { name: "Igual que el padre" }).check();
     await page.getByRole("button", { name: "Guardar" }).click();
     await expect.poll(async () => (await apiGetProject(request, child.id)).color).toBeNull();
-    await goTab(page, "Proyectos");
-    expect(await dotColor(page, child.name)).toBe(await dotColor(page, parent.name));
+    await openProject(page, parent.name);
+    expect(await dotColor(page, child.name)).toBe(await parentDot());
   });
 
   test("PRJ-03 a top-level project cannot be left without a colour", async ({ page, request }) => {
@@ -138,7 +160,7 @@ test.describe("structure and colour", () => {
     const parent = await apiProject(request, { name: unique("PadreC"), color: "teal" });
     const child = await apiProject(request, { name: unique("HijoC"), parentId: parent.id });
     await open(page);
-    await openProject(page, child.name);
+    await openProject(page, parent.name, child.name);
     await page.getByRole("button", { name: "Editar" }).click();
     const radios = page.getByRole("radiogroup", { name: "Color" }).getByRole("radio");
     await expect(radios).toHaveCount(11);
@@ -247,6 +269,7 @@ test.describe("progress: the star", () => {
     await open(page);
     await goTab(page, "Proyectos");
     await expect(projectRow(page, "Salud").locator(".star")).toHaveText("★ 3");
+    await openProject(page, "Salud");
     await expect(projectRow(page, "Yoga").locator(".star")).toHaveText("★ 2");
   });
 
@@ -269,29 +292,121 @@ test.describe("progress: the star", () => {
 });
 
 test.describe("Proyectos tab and project page", () => {
-  test("PRJ-10 the tab lists active projects as a tree, alphabetical, with star and open tasks", async ({ page }) => {
-    const zeta = fakeProject("Zeta");
-    const alfa = fakeProject("alfa");
-    const beta = fakeProject("Beta", { parentId: zeta.id });
-    const abeja = fakeProject("Abeja", { parentId: zeta.id });
-    const archived = fakeProject("Guardado", { archivedAt: "2026-02-01T00:00:00.000Z" });
-    await mockProjects(page, [zeta, alfa, beta, abeja, archived]);
-    await mockCards(page, [
-      fake("semana", { state: "week", projectId: beta.id }),
-      fake("pila", { state: "backlog", projectId: zeta.id }),
-      fake("idea", { state: "inbox", projectId: zeta.id }),
-      fake("hecha", { state: "done", projectId: abeja.id }),
-    ]);
+  function tabSetup() {
+    const viaje = fakeProject("Viaje", { position: 1 });
+    const pasajes = fakeProject("Pasajes", { parentId: viaje.id });
+    const curso = fakeProject("Curso", { position: 0 });
+    const libro = fakeProject("Libro");
+    const moto = fakeProject("Moto", { kind: "maintenance" });
+    const casa = fakeProject("Casa", { kind: "maintenance" });
+    const mudanza = fakeProject("Mudanza", { completedAt: "2026-12-18T15:00:00.000Z" });
+    const feria = fakeProject("Feria", { completedAt: "2026-12-10T15:00:00.000Z" });
+    const guardado = fakeProject("Guardado", { archivedAt: "2026-02-01T00:00:00.000Z" });
+    const projects = [viaje, pasajes, curso, libro, moto, casa, mudanza, feria, guardado];
+    const cards = [
+      fake("sacar pasajes", { state: "week", projectId: pasajes.id }),
+      fake("plomero", { state: "week", day: addDays(today, -1), projectId: casa.id }),
+      fake("pila de viaje", { state: "backlog", projectId: viaje.id }),
+      fake("idea de viaje", { state: "inbox", projectId: viaje.id }),
+      fake("hecha", { state: "done", projectId: pasajes.id }),
+      fake("hecha en la mudanza", { state: "done", projectId: mudanza.id }),
+    ];
+    return { projects, cards };
+  }
+
+  test("PRJ-10 the tab shows En curso, Prioridad, Mantenimiento, Completados and Archivados, sub-projects on their page", async ({ page }) => {
+    const { projects, cards } = tabSetup();
+    await mockProjects(page, projects);
+    await mockCards(page, cards);
     await open(page);
     await goTab(page, "Proyectos");
-    const rows = page.locator("#view .ptree .prow");
-    expect(await rows.locator(".pname").allTextContents()).toEqual(["alfa", "Zeta", "Abeja", "Beta"]);
-    expect(await rows.evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.depth))).toEqual(["0", "0", "1", "1"]);
-    await expect(projectRow(page, "Zeta").locator(".open")).toHaveText("2 abiertas");
-    await expect(projectRow(page, "Zeta").locator(".star")).toHaveText("★ 1");
-    await expect(projectRow(page, "Beta").locator(".open")).toHaveText("1 abierta");
-    await projectRow(page, "Beta").click();
-    await expect(page.locator(".ptitle")).toHaveText("Beta");
+    expect(await page.locator("#view .sec h3").allTextContents()).toEqual(["En curso esta semana", "Prioridad", "Mantenimiento"]);
+    const rows = page.locator(".prio .prow");
+    expect(await rows.locator(".pname").allTextContents()).toEqual(["Curso", "Viaje", "Libro"]); // sub-projects are not listed
+    await expect(projectRow(page, "Viaje").locator(".open")).toHaveText("2 abiertas"); // week + Pila, sub-projects included
+    await expect(projectRow(page, "Viaje").locator(".star")).toHaveText("★ 1");
+    expect(await page.locator(".mchip .pname").allTextContents()).toEqual(["Casa", "Moto"]);
+    await expect(page.locator("details.completed summary")).toHaveText("Completados (2)");
+    await expect(page.locator("details.archived summary")).toHaveText("Archivados (1)");
+    await expect(page.locator("details.completed")).not.toHaveAttribute("open");
+    await projectRow(page, "Viaje").click();
+    await expect(page.locator(".ptitle")).toHaveText("Viaje");
+    await expect(projectRow(page, "Pasajes")).toBeVisible();
+    await page.locator(".ppath").getByRole("button", { name: "Proyectos" }).click();
+    await page.locator(".mchip", { hasText: "Moto" }).click();
+    await expect(page.locator(".ptitle")).toHaveText("Moto");
+  });
+
+  test("PRJ-31 a project is en curso when it or a sub-project has a this-week card; its tile shows place or wrench", async ({ page }) => {
+    const { projects, cards } = tabSetup();
+    await mockProjects(page, projects);
+    await mockCards(page, cards);
+    await open(page);
+    await goTab(page, "Proyectos");
+    const tiles = page.locator(".ptile");
+    expect(await tiles.locator(".pname").allTextContents()).toEqual(["Viaje", "Casa"]); // priority order, maintenance after
+    await expect(tiles.nth(0).locator(".prank")).toHaveText("#2");
+    await expect(tiles.nth(0).locator(".pweek")).toHaveText("1 esta semana");
+    await expect(tiles.nth(1).locator(".wrench")).toHaveCount(1); // overdue counts as this week
+    await expect(tiles.nth(1).locator(".pweek")).toHaveText("1 esta semana");
+    await expect(page.locator(".mchip", { hasText: "Casa" })).toHaveClass(/en-curso/);
+    await expect(page.locator(".mchip", { hasText: "Moto" })).not.toHaveClass(/en-curso/);
+    await tiles.nth(0).click();
+    await expect(page.locator(".ptitle")).toHaveText("Viaje");
+  });
+
+  test("PRJ-31 no 'En curso esta semana' when no project has a this-week card", async ({ page }) => {
+    await mockProjects(page, [fakeProject("Quieto")]);
+    await mockCards(page, [fake("en la pila", { state: "backlog" })]);
+    await open(page);
+    await goTab(page, "Proyectos");
+    await expect(page.locator(".ptile")).toHaveCount(0);
+    await expect(page.locator("#view .sec h3", { hasText: "En curso" })).toHaveCount(0);
+  });
+
+  test("PRJ-28 the Prioridad list shows each place and reorders with the rail; the order is saved", async ({ page }) => {
+    const { projects, cards } = tabSetup();
+    await mockProjects(page, projects);
+    await mockCards(page, cards);
+    const sent = await fakeProjectWrites(page, projects);
+    await open(page);
+    await goTab(page, "Proyectos");
+    const prio = page.locator(".prio");
+    expect(await prio.locator(".prank").allTextContents()).toEqual(["#1", "#2", "#3"]);
+    await prio.locator(".pitem", { hasText: "Libro" }).getByRole("button", { name: "Subir" }).click();
+    expect(await prio.locator(".pname").allTextContents()).toEqual(["Curso", "Libro", "Viaje"]);
+    expect(await prio.locator(".prank").allTextContents()).toEqual(["#1", "#2", "#3"]);
+    await expect.poll(() => sent.map((x) => [projects.find((p) => p.id === x.id)!.name, x.body.position])).toEqual([
+      ["Libro", 1],
+      ["Viaje", 2],
+    ]);
+    // Arrow keys on the handle move it too.
+    await prio.locator(".pitem", { hasText: "Curso" }).locator(".grip").focus();
+    await page.keyboard.press("ArrowDown");
+    expect(await prio.locator(".pname").allTextContents()).toEqual(["Libro", "Curso", "Viaje"]);
+    // The order is used elsewhere: the card editor's list (PRJ-06).
+    await goTab(page, "Pila");
+    await card(page, "pila de viaje").getByRole("button", { name: "Editar" }).click();
+    const options = await page.getByLabel("Proyecto", { exact: true }).locator("option").allTextContents();
+    expect(options).toEqual(["Sin proyecto", "Libro", "Curso", "Viaje", "Viaje › Pasajes", "Casa", "Moto"]);
+  });
+
+  test("PRJ-28 sub-projects are ordered among their siblings on the parent's page", async ({ page }) => {
+    const top = fakeProject("Casa nueva");
+    const a = fakeProject("Pintura", { parentId: top.id, position: 0 });
+    const b = fakeProject("Muebles", { parentId: top.id, position: 1 });
+    const c = fakeProject("Jardín", { parentId: top.id });
+    const projects = [top, a, b, c];
+    await mockProjects(page, projects);
+    await mockCards(page, []);
+    const sent = await fakeProjectWrites(page, projects);
+    await open(page);
+    await openProject(page, "Casa nueva");
+    const subs = page.locator(".psubs");
+    expect(await subs.locator(".pname").allTextContents()).toEqual(["Pintura", "Muebles", "Jardín"]);
+    await subs.locator(".pitem", { hasText: "Pintura" }).getByRole("button", { name: "Bajar" }).click();
+    expect(await subs.locator(".pname").allTextContents()).toEqual(["Muebles", "Pintura", "Jardín"]);
+    await expect.poll(() => sent.length).toBe(2);
   });
 
   test("PRJ-11 the page shows path, description, sub-projects and its own cards, done ones crossed out", async ({ page }) => {
@@ -356,8 +471,7 @@ test.describe("Proyectos tab and project page", () => {
     await page.getByRole("button", { name: "Archivar" }).click();
     await expect(page.locator("#toast")).toContainText("Archivado");
     await goTab(page, "Proyectos");
-    await expect(page.locator(".ptree").locator(".pname", { hasText: p.name })).toHaveCount(0);
-    await expect(page.locator(".ptree").locator(".pname", { hasText: sub.name })).toHaveCount(0);
+    await expect(projectRow(page, p.name)).toHaveCount(0);
     const archived = page.locator("details.archived");
     await archived.locator("summary").click();
     await expect(archived).toContainText(p.name);
@@ -373,6 +487,7 @@ test.describe("Proyectos tab and project page", () => {
     await page.locator("details.archived summary").click();
     await page.locator("details.archived").locator(".arow", { hasText: p.name }).getByRole("button", { name: "Restaurar" }).click();
     await expect(projectRow(page, p.name)).toBeVisible();
+    await openProject(page, p.name);
     await expect(projectRow(page, sub.name)).toBeVisible();
   });
 });
@@ -420,23 +535,165 @@ test.describe("projects counter", () => {
     await expect(page.locator(".pbadge")).toHaveCount(0);
   });
 
-  test("PRJ-14 tapping the badge lists the projects, most cards first, with sub-projects and 'Sin proyecto'", async ({ page }) => {
+  test("PRJ-14 tapping the badge lists the projects in priority order, maintenance after, with sub-projects and 'Sin proyecto'", async ({ page }) => {
     const { projects, cards } = setup();
-    await mockProjects(page, projects);
-    await mockCards(page, [...cards, fake("casa otra", { state: "week", projectId: projects[2]!.id })]);
+    projects[0]!.position = 1; // Salud
+    projects[2]!.position = 0; // Casa
+    const auto = fakeProject("Auto", { kind: "maintenance" });
+    await mockProjects(page, [...projects, auto]);
+    await mockCards(page, [...cards, fake("casa otra", { state: "week", projectId: projects[2]!.id }), fake("auto", { state: "week", projectId: auto.id })]);
     await open(page);
     await goTab(page, "Esta semana");
     await page.locator(".pbadge").click();
     const pop = page.locator(".ppop");
     await expect(pop).toBeVisible();
     const rows = pop.locator(".pop-row[data-depth='0']");
-    expect(await rows.locator(".pname").allTextContents()).toEqual(["Casa", "Salud"]);
-    expect(await rows.locator(".pcount").allTextContents()).toEqual(["2", "2"]); // a tie goes alphabetical
+    expect(await rows.locator(".pname").allTextContents()).toEqual(["Casa", "Salud", "Auto"]);
+    expect(await rows.locator(".pcount").allTextContents()).toEqual(["2", "2", "1"]);
+    await expect(rows.nth(2).locator(".wrench")).toHaveCount(1); // PRJ-29
     await pop.locator("summary", { hasText: "Salud" }).click();
     await expect(pop.locator(".pop-row[data-depth='1']", { hasText: "Yoga" }).locator(".pcount")).toHaveText("1");
     await expect(pop.locator(".pop-none")).toHaveText("Sin proyecto: 1");
     await page.locator("h1").click();
     await expect(pop).toBeHidden();
+  });
+});
+
+test.describe("maintenance and completing", () => {
+  test("PRJ-29 'Tipo' in Editar makes a top-level project maintenance: wrench, no 'Completar', listed under Mantenimiento", async ({ page, request }) => {
+    const p = await apiProject(request, { name: unique("Bici") });
+    const sub = await apiProject(request, { name: unique("Frenos"), parentId: p.id });
+    const c = await apiCreate(request, { text: unique("ajustar"), state: "backlog", projectId: sub.id });
+    await open(page);
+    await openProject(page, p.name);
+    await expect(page.getByRole("button", { name: "Completar" })).toBeVisible();
+    await page.locator(".ppage").getByRole("button", { name: "Editar" }).click();
+    await page.getByLabel("Tipo").selectOption({ label: "Mantenimiento" });
+    await page.getByRole("button", { name: "Guardar" }).click();
+    await expect.poll(async () => (await apiGetProject(request, p.id)).kind).toBe("maintenance");
+    await expect.poll(async () => (await apiGetProject(request, sub.id)).kind).toBe("maintenance");
+    await expect(page.getByRole("button", { name: "Completar" })).toHaveCount(0);
+    await expect(page.locator(".phead .wrench")).toHaveCount(1);
+    await expect(projectRow(page, sub.name).locator(".wrench")).toHaveCount(1);
+    // A sub-project has no "Tipo": it shares its top-level project's.
+    await openProject(page, p.name, sub.name);
+    await page.locator(".ppage").getByRole("button", { name: "Editar" }).click();
+    await expect(page.getByLabel("Tipo")).toHaveCount(0);
+    await goTab(page, "Proyectos");
+    await expect(page.locator(".mchip", { hasText: p.name })).toBeVisible();
+    await expect(projectRow(page, p.name)).toHaveCount(0);
+    await goTab(page, "Pila");
+    await expect(card(page, c.text).locator('[data-chip="project"] .wrench, .pchip-row .wrench')).not.toHaveCount(0);
+  });
+
+  test("PRJ-30 'Completar' with open cards asks; 'Descartarlas y completar' discards them and celebrates; 'Deshacer' takes it all back", async ({ page, request }) => {
+    const p = await apiProject(request, { name: unique("Mudanza") });
+    const sub = await apiProject(request, { name: unique("Cajas"), parentId: p.id });
+    const done1 = await apiCreate(request, { text: unique("hecha 1"), state: "backlog", projectId: p.id });
+    await apiPatch(request, done1, { state: "done" });
+    const done2 = await apiCreate(request, { text: unique("hecha 2"), state: "backlog", projectId: sub.id });
+    await apiPatch(request, done2, { state: "done" });
+    const week = await apiCreate(request, { text: unique("embalar"), state: "week", projectId: sub.id });
+    const pila = await apiCreate(request, { text: unique("flete"), state: "backlog", projectId: p.id });
+    await open(page);
+    await openProject(page, p.name);
+    await page.getByRole("button", { name: "Completar" }).click();
+    const ask = page.getByRole("dialog", { name: "Quedan 2 tareas abiertas" });
+    await expect(ask).toBeVisible();
+    await ask.getByRole("button", { name: "Descartarlas y completar" }).click();
+    const party = page.locator(".celebrate");
+    await expect(party).toContainText("¡Proyecto completado!");
+    await expect(party).toContainText(p.name);
+    await expect(party).toContainText("★ 2 tareas hechas");
+    await expect(party.locator(".confetti i").first()).toBeAttached();
+    await expect.poll(async () => (await apiGetProject(request, p.id)).completedAt).not.toBeNull();
+    await expect.poll(async () => (await apiGetProject(request, sub.id)).completedAt).not.toBeNull();
+    await expect.poll(async () => (await apiGet(request, week.id)).state).toBe("discarded");
+    await expect.poll(async () => (await apiGet(request, pila.id)).state).toBe("discarded");
+
+    await party.getByRole("button", { name: "Deshacer" }).click();
+    await expect.poll(async () => (await apiGetProject(request, p.id)).completedAt).toBeNull();
+    await expect.poll(async () => (await apiGetProject(request, sub.id)).completedAt).toBeNull();
+    await expect.poll(async () => (await apiGet(request, week.id)).state).toBe("week");
+    await expect.poll(async () => (await apiGet(request, pila.id)).state).toBe("backlog");
+    await goTab(page, "Proyectos");
+    await expect(projectRow(page, p.name)).toBeVisible();
+  });
+
+  test("PRJ-30 'Completar igual' leaves the cards with their chip; 'Cancelar' changes nothing", async ({ page, request }) => {
+    const p = await apiProject(request, { name: unique("Curso") });
+    const c = await apiCreate(request, { text: unique("último módulo"), state: "backlog", projectId: p.id });
+    await open(page);
+    await openProject(page, p.name);
+    await page.getByRole("button", { name: "Completar" }).click();
+    await page.getByRole("dialog", { name: "Queda 1 tarea abierta" }).getByRole("button", { name: "Cancelar" }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect((await apiGetProject(request, p.id)).completedAt).toBeNull();
+
+    await page.getByRole("button", { name: "Completar" }).click();
+    await page.getByRole("button", { name: "Completar igual" }).click();
+    await expect(page.locator(".celebrate")).toContainText("¡Proyecto completado!");
+    await expect.poll(async () => (await apiGetProject(request, p.id)).completedAt).not.toBeNull();
+    expect((await apiGet(request, c.id)).state).toBe("backlog");
+    await goTab(page, "Pila");
+    await expect(card(page, c.text).locator('[data-chip="project"]')).toHaveText(p.name);
+  });
+
+  test("PRJ-30 a project with no open cards completes at once; no confetti when the device asks for reduced motion", async ({ page, request }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const p = await apiProject(request, { name: unique("Trámite") });
+    await open(page);
+    await openProject(page, p.name);
+    await page.getByRole("button", { name: "Completar" }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page.locator(".celebrate")).toContainText("★ 0 tareas hechas");
+    await expect(page.locator(".celebrate .confetti")).toHaveCount(0);
+    await expect.poll(async () => (await apiGetProject(request, p.id)).completedAt).not.toBeNull();
+  });
+
+  test("PRJ-32 completed projects are listed most recent first, with date and star; they leave the lists", async ({ page }) => {
+    const { projects, cards } = (() => {
+      const mudanza = fakeProject("Mudanza", { completedAt: "2026-12-18T15:00:00.000Z" });
+      const feria = fakeProject("Feria", { completedAt: "2026-12-10T15:00:00.000Z" });
+      const activo = fakeProject("Activo");
+      return {
+        projects: [feria, mudanza, activo],
+        cards: [
+          fake("hecha en la mudanza", { state: "done", projectId: mudanza.id }),
+          fake("quedó en la pila", { state: "backlog", projectId: mudanza.id }),
+        ],
+      };
+    })();
+    await mockProjects(page, projects);
+    await mockCards(page, cards);
+    await open(page);
+    await goTab(page, "Proyectos");
+    await page.locator("details.completed summary").click();
+    const rows = page.locator("details.completed .crow");
+    expect(await rows.locator(".pname").allTextContents()).toEqual(["Mudanza", "Feria"]);
+    await expect(rows.nth(0).locator(".cdate")).toHaveText("completado el 18 dic");
+    await expect(rows.nth(0).locator(".star")).toHaveText("★ 1");
+    await expect(page.locator("#c-proyectos")).toHaveText("1"); // PRJ-35: completed ones do not count
+    // Its cards keep their chip; it is not offered in the editor or the sheet, nor counted by the badge.
+    await goTab(page, "Pila");
+    await expect(card(page, "quedó en la pila").locator('[data-chip="project"]')).toHaveText("Mudanza");
+    await expect(page.locator(".pbadge")).toHaveCount(0);
+    await card(page, "quedó en la pila").getByRole("button", { name: "Cambiar proyecto" }).click();
+    await expect(page.getByRole("dialog", { name: "Elegir proyecto" }).locator("[data-pick]", { hasText: "Mudanza" })).toHaveCount(0);
+  });
+
+  test("PRJ-32 'Reabrir' brings a completed project and its sub-projects back as active", async ({ page, request }) => {
+    const p = await apiProject(request, { name: unique("Reabrible") });
+    const sub = await apiProject(request, { name: unique("Etapa"), parentId: p.id });
+    await request.patch(`/api/projects/${p.id}`, { data: { version: 1, completed: true } });
+    await open(page);
+    await goTab(page, "Proyectos");
+    await expect(projectRow(page, p.name)).toHaveCount(0);
+    await page.locator("details.completed summary").click();
+    await page.locator("details.completed .crow", { hasText: p.name }).getByRole("button", { name: "Reabrir" }).click();
+    await expect(page.locator("#toast")).toContainText(`Reabierto: ${p.name}`);
+    await expect(projectRow(page, p.name)).toBeVisible();
+    await expect.poll(async () => (await apiGetProject(request, sub.id)).completedAt).toBeNull();
   });
 });
 
@@ -446,7 +703,8 @@ test.describe("searching, counting and filtering", () => {
     const yoga = fakeProject("Yoga", { parentId: salud.id });
     const casa = fakeProject("Casa", { color: "green" });
     const viejo = fakeProject("Huerta vieja", { archivedAt: "2026-02-01T00:00:00.000Z" });
-    const projects = [salud, yoga, casa, viejo];
+    const hecho = fakeProject("Huerta hecha", { completedAt: "2026-02-01T00:00:00.000Z" });
+    const projects = [salud, yoga, casa, viejo, hecho];
     const cards = [
       fake("pedir turno", { state: "backlog", projectId: salud.id }),
       fake("clase de yoga", { state: "backlog", projectId: yoga.id }),
@@ -472,9 +730,9 @@ test.describe("searching, counting and filtering", () => {
     await search.fill("yoga");
     await expect(page.locator(".presult")).toHaveText(["Salud › Yoga"]); // results show the path
     await search.fill("huerta");
-    await expect(page.locator(".sec h3")).toHaveText(["Archivados"]);
+    await expect(page.locator(".sec h3")).toHaveText(["Completados", "Archivados"]);
     await search.fill("a");
-    await expect(page.locator(".sec h3")).toHaveText(["Activos", "Archivados"]);
+    await expect(page.locator(".sec h3")).toHaveText(["Activos", "Completados", "Archivados"]);
     await search.fill("yoga");
     await page.locator(".presult", { hasText: "Yoga" }).click();
     await expect(page.locator(".ptitle")).toHaveText("Yoga");
@@ -545,12 +803,12 @@ test.describe("searching, counting and filtering", () => {
     await expect(page.locator(".pfilter")).toHaveCount(0);
   });
 
-  test("PRJ-35 the Proyectos tab shows how many active top-level projects there are", async ({ page }) => {
+  test("PRJ-35 the Proyectos tab shows how many active top-level projects there are, completed ones left out", async ({ page }) => {
     const { projects, cards } = setup();
     await mockProjects(page, projects);
     await mockCards(page, cards);
     await open(page);
-    await expect(page.locator("#c-proyectos")).toHaveText("2"); // Salud and Casa: not Yoga (a sub-project), not the archived one
+    await expect(page.locator("#c-proyectos")).toHaveText("2"); // Salud and Casa: not Yoga (a sub-project), not the archived or completed one
     await expect(tab(page, "Proyectos")).toHaveText("Proyectos2");
   });
 
@@ -616,19 +874,23 @@ test.describe("tasks from a project and quick assignment", () => {
     const cocina = fakeProject("Cocina", { parentId: casa.id });
     const auto = fakeProject("Auto");
     const viejo = fakeProject("Viejo", { archivedAt: "2026-02-01T00:00:00.000Z" });
-    await mockProjects(page, [casa, cocina, auto, viejo]);
+    const hecho = fakeProject("Hecho", { completedAt: "2026-02-01T00:00:00.000Z" });
+    const moto = fakeProject("Moto", { kind: "maintenance" });
+    await mockProjects(page, [casa, cocina, auto, viejo, hecho, moto]);
     await mockCards(page, [fake("en la semana", { state: "week", projectId: cocina.id }), fake("suelta", { state: "backlog" })]);
     await open(page);
     await goTab(page, "Pila");
     await card(page, "suelta").getByRole("button", { name: "+ proyecto" }).click();
     const sheet = page.getByRole("dialog", { name: "Elegir proyecto" });
-    expect(await sheet.locator(".sheet-group").allTextContents()).toEqual(["En curso", "Por prioridad"]);
+    expect(await sheet.locator(".sheet-group").allTextContents()).toEqual(["En curso", "Por prioridad", "Mantenimiento"]);
     expect(await sheet.locator("[data-pick]").evaluateAll((els) => els.map((e) => e.textContent?.trim()))).toEqual([
       "Casa",
       "Casa › Cocina",
       "Auto",
+      "Moto",
       "Sin proyecto",
-    ]);
+    ]); // archived and completed ones are not offered (PRJ-32)
+    await expect(sheet.locator("[data-pick]", { hasText: "Moto" }).locator(".wrench")).toHaveCount(1); // PRJ-29
     await page.keyboard.press("Escape");
     await expect(sheet).toHaveCount(0);
   });
