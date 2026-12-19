@@ -27,7 +27,7 @@ const report = async (page: Page) => {
   await goTab(page, "Reporte");
 };
 const total = (page: Page) => page.locator(".rep-total");
-const projectRows = (page: Page) => page.locator(".rep-projects > .rep-row, .rep-projects > details > summary .rep-row");
+const projectRows = (page: Page) => page.locator(".rep-projects > details > summary > .rep-row");
 
 test.describe("weekly report", () => {
   test("REP-01 / REP-03 a task counts in the week it was marked done, Monday 00:00 to Sunday 24:00 in Argentina", async ({ page }) => {
@@ -106,7 +106,7 @@ test.describe("weekly report", () => {
     expect(await width(3)).toBe("33%"); // maintenance goes after on a tie (PRJ-28)
     // Casa has sub-projects with tasks: it opens to show them with their own numbers.
     await page.locator(".rep-projects details summary", { hasText: "Casa" }).click();
-    const sub = page.locator(".rep-projects details .rep-sub");
+    const sub = page.locator(".rep-projects details summary > .rep-sub");
     await expect(sub.locator(".rep-name")).toHaveText(["Cocina", "Directas en Casa"]);
     await expect(sub.locator(".rep-n")).toHaveText(["2", "1"]);
   });
@@ -140,5 +140,46 @@ test.describe("weekly report", () => {
     await mockCards(page, []);
     await report(page);
     await expect(page.getByLabel("Anotar algo")).toBeDisabled();
+  });
+});
+
+test.describe("the tasks behind each number", () => {
+  test("REP-08 each row opens to the tasks done that week, in the order they were done, with their day", async ({ page }) => {
+    const casa = fakeProject("Casa", { color: "green", position: 0 });
+    const cocina = fakeProject("Cocina", { parentId: casa.id });
+    const salud = fakeProject("Salud", { color: "red", position: 1 });
+    await mockProjects(page, [casa, cocina, salud]);
+    const at = (text: string, projectId: string | null, k: number, hhmm = "12:00") => doneOn(text, addDays(monday(), k), { projectId }, hhmm);
+    await mockCards(page, [
+      at("Turno médico", salud.id, 2),
+      at("Comprar remedios", salud.id, 0),
+      at("Limpiar horno", cocina.id, 1),
+      at("Arreglar canilla", casa.id, 0),
+      at("Llamar al banco", null, 3),
+      doneOn("Otra semana", monday(1), { projectId: salud.id }),
+    ]);
+    await report(page);
+    const day = (k: number) =>
+      new Intl.DateTimeFormat("es-AR", { timeZone: "UTC", weekday: "short", day: "numeric" })
+        .format(new Date(`${addDays(monday(), k)}T12:00:00Z`))
+        .replace(/\./g, "")
+        .replace(/,/g, "");
+    const tasksOf = (name: string) => page.locator(".rep-projects details", { has: page.locator(":scope > summary .rep-name", { hasText: new RegExp(`^${name}$`) }) }).first();
+
+    // A project without sub-projects opens straight to its tasks.
+    await tasksOf("Salud").locator(":scope > summary").click();
+    await expect(tasksOf("Salud").locator(".rep-task")).toHaveText(["Comprar remedios", "Turno médico"]);
+    await expect(tasksOf("Salud").locator(".rep-when")).toHaveText([day(0), day(2)]);
+
+    // One with sub-projects shows them and "Directas en …"; each opens to its own tasks.
+    await tasksOf("Casa").locator(":scope > summary").click();
+    await tasksOf("Cocina").locator(":scope > summary").click();
+    await expect(tasksOf("Cocina").locator(".rep-task")).toHaveText(["Limpiar horno"]);
+    await tasksOf("Directas en Casa").locator(":scope > summary").click();
+    await expect(tasksOf("Directas en Casa").locator(".rep-task")).toHaveText(["Arreglar canilla"]);
+
+    // "Sin proyecto" opens too.
+    await tasksOf("Sin proyecto").locator(":scope > summary").click();
+    await expect(tasksOf("Sin proyecto").locator(".rep-task")).toHaveText(["Llamar al banco"]);
   });
 });
