@@ -53,7 +53,7 @@ test.describe("choosing a repeat", () => {
     await goTab(page, "Pila");
     const form = await editorOf(page, c.text, c.id);
     await form.getByLabel("Repetir").selectOption({ label: "Cada N meses" });
-    await form.getByLabel("Día del mes").fill("1");
+    await form.getByLabel("Todos los").fill("1");
     await form.getByLabel("Cada", { exact: true }).fill("2");
     await expect(form.getByLabel("Día", { exact: true })).toHaveValue(nextFirst());
     const chosen = addDays(nextFirst(), 31);
@@ -101,7 +101,7 @@ test.describe("done and the next one", () => {
     const c = await apiCreate(request, { text: unique("regar"), state: "week", day: todayAR(), repeat: { every: 2, unit: "day" } });
     await open(page);
     await goTab(page, "Hoy");
-    await card(page, c.text).getByLabel("Marcar como hecha").check();
+    await card(page, c.text).getByLabel("Marcar como hecha").click();
     const next = addDays(todayAR(), 2);
     await expect(page.locator("#toast")).toContainText(`Hecho · la próxima: ${short(next)}`);
     await goTab(page, "Esta semana");
@@ -114,7 +114,7 @@ test.describe("done and the next one", () => {
     const c = await apiCreate(request, { text: unique("deshacer"), state: "week", day: todayAR(), time: "07:30", repeat });
     await open(page);
     await goTab(page, "Hoy");
-    await card(page, c.text).getByLabel("Marcar como hecha").check();
+    await card(page, c.text).getByLabel("Marcar como hecha").click();
     await expect(page.locator("#toast")).toContainText("la próxima");
     await page.locator("#toast").getByRole("button", { name: "Deshacer" }).click();
     await expect

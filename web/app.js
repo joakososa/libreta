@@ -56,6 +56,7 @@ let pilaFilter = null; // PRJ-34: the Pila shows only this project's subtree (""
 let query = "";
 let editing = null; // id of the card open in the full editor
 let otherDay = null; // id of the card whose day selector shows the calendar ("Otra fecha…", CARD-33)
+let discardAsk = null; // id of the repeating card asking "Saltear esta" or "Terminar repetición" (CARD-40)
 let inline = null; // { id, field } being edited in place
 let picking = null; // id of the card whose project is being chosen in the sheet (PRJ-27)
 let drag = null;
@@ -98,6 +99,112 @@ const dayMonth = (iso) => dayMonthFormat.format(new Date(toUTC(iso))).replace(/\
 
 /** CARD-26: a day within the next 7 days (or passed) is this week's; a later one is scheduled in the Pila. */
 const isFar = (iso) => iso > addDays(todayISO(), 6);
+
+// ---------- repeating cards (CARD-37 to CARD-41) ----------
+
+const WD_NAMES = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"];
+const WD_SHORT = ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"];
+const WD_PLURAL = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábados", "domingos"];
+/** ISO weekday: 1 = Monday … 7 = Sunday. */
+const isoWeekday = (iso) => weekday(iso) || 7;
+
+/** `day` of the month `months` after the month of `iso`, or that month's last day (CARD-42). */
+function monthDate(iso, months, day) {
+  const [y, m] = iso.split("-").map(Number);
+  const last = new Date(Date.UTC(y, m + months, 0)).getUTCDate();
+  return new Date(Date.UTC(y, m - 1 + months, Math.min(day, last))).toISOString().slice(0, 10);
+}
+
+/** CARD-37: the first date the rule gives from today on, to fill an empty "Día". */
+function firstOccurrence(rule, today = todayISO()) {
+  if (rule.unit === "week") {
+    for (let k = 0; k < 7; k++) if (rule.weekdays.includes(isoWeekday(addDays(today, k)))) return addDays(today, k);
+  }
+  if (rule.unit === "month") {
+    const here = monthDate(today, 0, rule.monthDay);
+    return here >= today ? here : monthDate(today, 1, rule.monthDay);
+  }
+  return today;
+}
+
+/** CARD-38: "↻ todos los lunes", "↻ cada 2 semanas (lun, jue)", "↻ todos los 1°", "↻ cada 3 días", "↻ todos los años". */
+function repeatLabel(rule) {
+  const n = rule.every;
+  const ordinal = (d) => (d === 1 ? "1°" : String(d));
+  switch (rule.unit) {
+    case "day":
+      return n === 1 ? "↻ todos los días" : `↻ cada ${n} días`;
+    case "week": {
+      const days = rule.weekdays.map((d) => WD_SHORT[d - 1]).join(", ");
+      if (n === 1) return rule.weekdays.length === 1 ? `↻ todos los ${WD_PLURAL[rule.weekdays[0] - 1]}` : `↻ cada semana (${days})`;
+      return `↻ cada ${n} semanas (${days})`;
+    }
+    case "month":
+      return n === 1 ? `↻ todos los ${ordinal(rule.monthDay)}` : `↻ cada ${n} meses (el ${ordinal(rule.monthDay)})`;
+    default:
+      return n === 1 ? "↻ todos los años" : `↻ cada ${n} años`;
+  }
+}
+
+/** The editor's "Repetir" fields (CARD-37). */
+function repeatFields(card) {
+  const r = card.repeat;
+  const unit = r?.unit ?? "";
+  const options = [
+    ["", "No se repite"],
+    ["day", "Cada N días"],
+    ["week", "Cada N semanas"],
+    ["month", "Cada N meses"],
+    ["year", "Cada año"],
+  ];
+  const show = (want) => (want.includes(unit) ? "" : " hidden");
+  return `<label>Repetir<select name="repeatUnit" aria-label="Repetir" data-rp>${options
+      .map(([v, l]) => `<option value="${v}" ${unit === v ? "selected" : ""}>${esc(l)}</option>`)
+      .join("")}</select></label>
+    <label data-rp-show="day week month year"${show(["day", "week", "month", "year"])}>Cada<input type="number" name="repeatEvery" min="1" max="99" value="${r?.every ?? 1}" data-rp></label>
+    <fieldset class="full weekdays" data-rp-show="week"${show(["week"])}><legend>Qué días</legend>${WD_NAMES.map(
+      (name, k) =>
+        `<label class="wd"><input type="checkbox" name="repeatWd" value="${k + 1}" aria-label="${name}" data-rp ${r?.weekdays?.includes(k + 1) ? "checked" : ""}><span>${WD_SHORT[k]}</span></label>`,
+    ).join("")}</fieldset>
+    <label data-rp-show="month"${show(["month"])}>Todos los<input type="number" name="repeatMonthDay" min="1" max="31" value="${r?.monthDay ?? ""}" data-rp></label>`;
+}
+
+/** The rule the editor's "Repetir" fields describe, or null; `undefined` while it is incomplete. */
+function readRepeat(form) {
+  const f = form.elements;
+  const unit = f.repeatUnit.value;
+  if (!unit) return null;
+  const rule = { every: Number(f.repeatEvery.value) || 1, unit };
+  if (unit === "week") {
+    rule.weekdays = [...form.querySelectorAll('input[name="repeatWd"]:checked')].map((x) => Number(x.value));
+    if (!rule.weekdays.length) return undefined;
+  }
+  if (unit === "month") {
+    rule.monthDay = Number(f.repeatMonthDay.value);
+    if (!(rule.monthDay >= 1 && rule.monthDay <= 31)) return undefined;
+  }
+  return rule;
+}
+
+/** CARD-37: a change in "Repetir" shows its fields, fills sensible defaults and, while "Día" is empty or was
+ * filled by the editor, fills it with the first date the rule gives. */
+function repeatChanged(form, changed) {
+  const f = form.elements;
+  const unit = f.repeatUnit.value;
+  for (const el of form.querySelectorAll("[data-rp-show]")) el.hidden = !el.dataset.rpShow.split(" ").includes(unit);
+  const base = f.day.value || todayISO();
+  if (changed === f.repeatUnit) {
+    if (unit === "week" && !form.querySelector('input[name="repeatWd"]:checked')) {
+      form.querySelector(`input[name="repeatWd"][value="${isoWeekday(base)}"]`).checked = true;
+    }
+    if (unit === "month" && !f.repeatMonthDay.value) f.repeatMonthDay.value = String(Number(base.slice(8)));
+  }
+  const rule = readRepeat(form);
+  if (rule && (!f.day.value || form.dataset.autoDay === "1")) {
+    f.day.value = firstOccurrence(rule);
+    form.dataset.autoDay = "1";
+  }
+}
 
 function dayLabel(iso) {
   const r = rolling().find((x) => x.iso === iso);
@@ -381,8 +488,10 @@ function daySelect(card, placeholder) {
   }
   const none = card.state === "week" ? "Sin día" : placeholder;
   const scheduled = card.day && isFar(card.day);
+  // CARD-42: a repeating card needs its day, so "Sin día" is not offered for it.
+  const noneOption = card.repeat && card.state === "week" ? "" : `<option value="">${esc(none)}</option>`;
   return `<select data-act="day" data-id="${esc(card.id)}" aria-label="Día"${off}>
-    <option value="">${esc(none)}</option>
+    ${noneOption}
     ${rolling()
       .map((r) => `<option value="${r.iso}" ${card.day === r.iso ? "selected" : ""}>${esc(r.label)}</option>`)
       .join("")}
@@ -444,6 +553,7 @@ function editorHtml(card) {
       .join("")}</select></label>
     <label>Día<input type="date" name="day" value="${esc(card.day ?? "")}"></label>
     <label>Hora<input type="time" name="time" value="${esc(card.time ?? "")}"></label>
+    ${repeatFields(card)}
     <label>Fecha límite<input type="date" name="dueDate" value="${esc(card.dueDate ?? "")}"></label>
     <label class="full">Proyecto<select name="projectId" aria-label="Proyecto">${projectOptions(card.projectId)}</select></label>
     <div class="full editor-block"><span class="lbl">Links</span>
@@ -493,7 +603,8 @@ function cardHtml(card, { group = null, todayList = false } = {}) {
       : card.time && !todayList
         ? `<span class="chip time" data-chip="time">${esc(card.time)}</span>`
         : "";
-  const meta = [stageChip(card), timeChip, dueChip(card)].join("");
+  const repeatChip = card.repeat ? `<span class="chip repeat" data-chip="repeat">${esc(repeatLabel(card.repeat))}</span>` : "";
+  const meta = [stageChip(card), timeChip, repeatChip, dueChip(card)].join("");
 
   let actions = "";
   const btn = (label, act, extra = "", cls = "") =>
@@ -504,6 +615,12 @@ function cardHtml(card, { group = null, todayList = false } = {}) {
       btn("Pila", "to", 'data-to="backlog"') +
       btn("Referencia", "to", 'data-to="reference"') +
       btn("Descartar", "to", 'data-to="discarded"', "ghost danger");
+  } else if (discardAsk === card.id) {
+    // CARD-40: discarding a repeating card asks whether to skip this one or end the repetition.
+    actions =
+      btn("Saltear esta", "skip", "", "danger") +
+      btn("Terminar repetición", "endrepeat", "", "ghost danger") +
+      btn("Cancelar", "discardcancel", "", "ghost");
   } else if (s === "week") {
     const timeInput =
       todayList && isToday(card)
@@ -512,12 +629,12 @@ function cardHtml(card, { group = null, todayList = false } = {}) {
     actions =
       timeInput +
       daySelect(card, "Sin día") +
-      btn("Volver a la Pila", "to", 'data-to="backlog"') +
+      (card.repeat ? "" : btn("Volver a la Pila", "to", 'data-to="backlog"')) +
       btn("Descartar", "to", 'data-to="discarded"', "ghost danger");
   } else if (s === "backlog") {
     actions =
       daySelect(card, "A esta semana…") +
-      btn("Esta semana", "to", 'data-to="week"') +
+      (card.repeat ? "" : btn("Esta semana", "to", 'data-to="week"')) +
       btn("Descartar", "to", 'data-to="discarded"', "ghost danger");
   } else if (s === "reference") {
     actions = btn("A la Pila", "to", 'data-to="backlog"') + btn("Descartar", "to", 'data-to="discarded"', "ghost danger");
@@ -1045,10 +1162,42 @@ const MOVE_TOAST = { week: "Movido a Esta semana", backlog: "Movido a la Pila", 
 function snapshot(card) {
   const before = { state: card.state, stateSince: card.stateSince, position: card.position ?? null };
   if (card.day) Object.assign(before, { day: card.day, time: card.time ?? null });
+  if (card.repeat) before.repeat = card.repeat; // CARD-41: a closed card no longer repeats, so undo sends it back
   return before;
 }
 
+/** CARD-39 / CARD-40: after a change that made the next repetition, reload and say when it is. */
+async function nextAfter(card, written) {
+  if (!(await written)) return "";
+  await load();
+  const next = cards.find((c) => c.repeatOf === card.id && active(c));
+  return next?.day ? `la próxima: ${fmtShort(next.day)}` : "";
+}
+
+/** CARD-41: "Deshacer" puts the card back and the server takes the next one back (CARD-44); reload to show it. */
+function undoRepeating(card, before) {
+  return async () => {
+    if (await write(card.id, before)) await load();
+    toast("Vuelve a donde estaba");
+  };
+}
+
+/** CARD-40: "Saltear esta" (discard, the next one is created) or "Terminar repetición" (discard, nothing more). */
+async function discardRepeating(card, skip) {
+  discardAsk = null;
+  const before = snapshot(card);
+  const written = write(card.id, skip ? { state: "discarded" } : { state: "discarded", repeat: null });
+  const undo = { label: "Deshacer", run: undoRepeating(card, before) };
+  if (!skip) return toast("Repetición terminada", undo);
+  const next = await nextAfter(card, written);
+  toast(next ? `Salteada · ${next}` : "Salteada", undo);
+}
+
 function moveTo(card, state) {
+  if (state === "discarded" && card.repeat) {
+    discardAsk = card.id;
+    return render();
+  }
   if (state === "discarded" && card.state === "week") {
     // CARD-05: discarding from the week can be taken back for 6 seconds.
     const before = snapshot(card);
@@ -1070,7 +1219,13 @@ function moveTo(card, state) {
 /** CARD-08: done, with "Deshacer" that puts the card back exactly as it was. */
 function markDone(card) {
   const before = snapshot(card);
-  write(card.id, { state: "done" });
+  const written = write(card.id, { state: "done" });
+  if (card.repeat) {
+    // CARD-39: the server created the next one; the toast says when it is.
+    return nextAfter(card, written).then((next) =>
+      toast(next ? `Hecho · ${next}` : "Hecho", { label: "Deshacer", run: undoRepeating(card, before) }),
+    );
+  }
   const project = findProject(card.projectId);
   const top = project && topOf(project);
   const message = top
@@ -1445,6 +1600,7 @@ function setTab(t) {
   tab = TABS.includes(t) ? t : "inbox";
   editing = null;
   otherDay = null;
+  discardAsk = null;
   inline = null;
   openProject = null;
   projectForm = null;
@@ -1513,7 +1669,7 @@ document.addEventListener("click", (event) => {
   if (!el || el.tagName === "SELECT" || el.tagName === "INPUT") return;
   const act = el.dataset.act;
   const card = find(el.dataset.id);
-  if (isOffline() && ["up", "down", "to", "inline", "edit", "addlink", "pick"].includes(act)) return; // CAP-07
+  if (isOffline() && ["up", "down", "to", "inline", "edit", "addlink", "pick", "skip", "endrepeat"].includes(act)) return; // CAP-07
 
   if ((act === "up" || act === "down") && (card || findProject(el.dataset.id))) {
     // CARD-21 for cards, PRJ-28 for projects.
@@ -1532,6 +1688,11 @@ document.addEventListener("click", (event) => {
     else document.querySelector(`[data-item="${CSS.escape(id)}"] .grip`)?.focus();
   } else if (act === "to" && card) {
     moveTo(card, el.dataset.to);
+  } else if ((act === "skip" || act === "endrepeat") && card) {
+    discardRepeating(card, act === "skip");
+  } else if (act === "discardcancel") {
+    discardAsk = null;
+    render();
   } else if (act === "pick" && card) {
     openSheet(card);
   } else if (act === "inline" && card) {
@@ -1698,6 +1859,12 @@ document.addEventListener("submit", (event) => {
     links,
   };
   if (!next.text) return toast("Escribí qué es.");
+  // CARD-37: the repeat, for an open card with a day.
+  const rule = readRepeat(form);
+  if (rule === undefined) return toast(f.repeatUnit.value === "week" ? "Elegí qué días se repite." : "Elegí el día del mes.");
+  if (rule && !["inbox", "week", "backlog"].includes(next.state)) return toast("Solo se repite lo que está pendiente.");
+  if (rule && !f.day.value) return toast("Elegí un día para que se repita.");
+  next.repeat = rule;
   // CARD-26: open cards keep a day (any date, CARD-33) and a time only with it; the server places them by the day.
   if (["inbox", "week", "backlog"].includes(next.state)) {
     next.day = f.day.value || null;
@@ -1740,6 +1907,9 @@ function finishInline(ta, save) {
 
 document.addEventListener("input", (event) => {
   if (event.target.dataset?.inline) autosize(event.target);
+  const form = event.target.closest?.("form[data-form]");
+  if (form && event.target.dataset?.rp !== undefined) repeatChanged(form, event.target);
+  else if (form && event.target.name === "day") form.dataset.autoDay = "0"; // CARD-37: a day chosen by hand stays
 });
 document.addEventListener("keydown", (event) => {
   const ta = event.target;
